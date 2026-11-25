@@ -59,7 +59,13 @@ UNIT_CASES: list[tuple[str, str, list[Detection]]] = [
         [
             Detection(
                 label="vehicle",
-                attributes={"color": "blue", "make": "Ford", "model": "F150", "activity": "entering"},
+                attributes={
+                    "color": "blue",
+                    "make": "Ford",
+                    "model": "F150",
+                    "vehicle_type": "truck",
+                    "activity": "entering",
+                },
                 zone="Garage",
             )
         ],
@@ -70,7 +76,13 @@ UNIT_CASES: list[tuple[str, str, list[Detection]]] = [
         [
             Detection(
                 label="vehicle",
-                attributes={"color": "blue", "make": "Ford", "model": "F150", "activity": "parked"},
+                attributes={
+                    "color": "blue",
+                    "make": "Ford",
+                    "model": "F150",
+                    "vehicle_type": "truck",
+                    "activity": "parked",
+                },
                 zone="Garage",
             )
         ],
@@ -78,7 +90,13 @@ UNIT_CASES: list[tuple[str, str, list[Detection]]] = [
     (
         "White delivery van arrives at the loading dock.",
         "Loading Dock",
-        [Detection(label="vehicle", attributes={"color": "white", "activity": "delivering"}, zone="Loading Dock")],
+        [
+            Detection(
+                label="vehicle",
+                attributes={"color": "white", "vehicle_type": "van", "activity": "delivering"},
+                zone="Loading Dock",
+            )
+        ],
     ),
     (
         "Unfamiliar vehicle idling near main gate after hours.",
@@ -96,7 +114,13 @@ UNIT_CASES: list[tuple[str, str, list[Detection]]] = [
         [
             Detection(
                 label="vehicle",
-                attributes={"color": "blue", "make": "Ford", "model": "F150", "activity": "entering"},
+                attributes={
+                    "color": "blue",
+                    "make": "Ford",
+                    "model": "F150",
+                    "vehicle_type": "truck",
+                    "activity": "entering",
+                },
                 zone="Garage",
             )
         ],
@@ -104,7 +128,13 @@ UNIT_CASES: list[tuple[str, str, list[Detection]]] = [
     (
         "A gray sedan pulls into the garage and parks.",
         "Garage",
-        [Detection(label="vehicle", attributes={"color": "gray", "activity": "parked"}, zone="Garage")],
+        [
+            Detection(
+                label="vehicle",
+                attributes={"color": "gray", "vehicle_type": "car", "activity": "parked"},
+                zone="Garage",
+            )
+        ],
     ),
     (
         "A person walks past the east perimeter fence.",
@@ -138,7 +168,13 @@ def test_trailing_clause_with_no_label_merges_into_open_entity(analyzer: RuleBas
     assert result == [
         Detection(
             label="vehicle",
-            attributes={"color": "blue", "make": "Ford", "model": "F150", "activity": "leaving"},
+            attributes={
+                "color": "blue",
+                "make": "Ford",
+                "model": "F150",
+                "vehicle_type": "truck",
+                "activity": "leaving",
+            },
             zone="Garage",
         )
     ]

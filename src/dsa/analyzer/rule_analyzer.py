@@ -34,6 +34,7 @@ class _Vocab:
     vehicle_keywords: list[str]
     colors: list[str]
     makes_models: list[dict[str, str]]
+    model_types: dict[str, str]
     identity_unknown_keywords: list[str]
     absence_phrases: list[str]
     person_activities: dict[str, list[str]]
@@ -86,6 +87,7 @@ def _load_vocab(path: Path) -> _Vocab:
             vehicle_keywords=raw["vehicle_keywords"],
             colors=raw["colors"],
             makes_models=raw["makes_models"],
+            model_types=raw["model_types"],
             identity_unknown_keywords=raw["identity_unknown_keywords"],
             absence_phrases=raw["absence_phrases"],
             person_activities=raw["person_activities"],
@@ -234,6 +236,10 @@ class RuleBasedAnalyzer(Analyzer):
                     entity.attributes["make"] = pair["make"]
                 if _word_boundary(pair["model"]).search(lower):
                     entity.attributes["model"] = pair["model"]
+            for surface_form, vehicle_type in self._vocab.model_types.items():
+                if _word_boundary(surface_form).search(lower):
+                    entity.attributes["vehicle_type"] = vehicle_type
+                    break
             activity = self._match_activity(lower, self._vocab.vehicle_activities)
         else:
             activity = self._match_activity(lower, self._vocab.person_activities)

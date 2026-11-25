@@ -37,6 +37,20 @@ makes_models:
   - make: Honda
     model: Civic
 
+# Maps a model name OR a generic vehicle noun to a coarse vehicle_type.
+# Specific models are listed before generic nouns so a model match (e.g.
+# "F150") wins over a generic one when both could apply.
+model_types:
+  F150: truck
+  Corolla: car
+  Civic: car
+  Delivery Van: van
+  truck: truck
+  van: van
+  pickup: truck
+  sedan: car
+  car: car
+
 identity_unknown_keywords:
   - unknown
   - unfamiliar
