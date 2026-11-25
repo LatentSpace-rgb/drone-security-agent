@@ -191,6 +191,7 @@ CREATE TABLE events (
 CREATE INDEX idx_events_timestamp ON events(timestamp);
 
 -- rule-triggered alerts only, own table (not a view over events)
+-- severity is one of: "info" | "warning" | "critical" (see models.Severity)
 CREATE TABLE alerts (
     id             INTEGER PRIMARY KEY,
     timestamp      TEXT NOT NULL,
@@ -202,6 +203,12 @@ CREATE TABLE alerts (
 );
 CREATE INDEX idx_alerts_timestamp ON alerts(timestamp);
 ```
+
+`severity` vocabulary (fixed by `dsa.models.Severity`, a `Literal`, not freeform
+text): `"info"` (logged context, no response needed), `"warning"` (worth a
+look, e.g. an unknown vehicle after hours or a daytime loiterer flagged for
+review), `"critical"` (needs attention now, e.g. nighttime loitering or a
+restricted-zone intrusion).
 
 ## Scalability Notes
 

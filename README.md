@@ -8,6 +8,7 @@ A drone security agent, built incrementally, one part at a time.
 py -3.11 -m venv .venv
 .venv\Scripts\activate          # PowerShell: .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
+pip install -e .                # editable install, so `import dsa` resolves from src/
 ```
 
 Optional vision/ML extras (only needed for parts that say so):

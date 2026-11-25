@@ -1,0 +1,44 @@
+{
+  "scenario_name": "normal_day",
+  "description": "A full day of routine patrol with no alert-worthy events, for false-positive testing.",
+  "frames": [
+    {"timestamp": "00:00:00", "location": "Front Yard", "lat": 37.4220, "lon": -122.0842, "altitude": 15.0, "battery": 95.0, "description": "Front yard quiet, no activity."},
+    {"timestamp": "01:00:00", "location": "East Perimeter", "lat": 37.4218, "lon": -122.0835, "altitude": 18.0, "battery": 93.0, "description": "East perimeter quiet, no activity."},
+    {"timestamp": "02:00:00", "location": "West Perimeter", "lat": 37.4222, "lon": -122.0855, "altitude": 18.0, "battery": 91.0, "description": "West perimeter quiet, no activity."},
+    {"timestamp": "03:00:00", "location": "Main Gate", "lat": 37.4219, "lon": -122.0840, "altitude": 14.0, "battery": 89.0, "description": "Main gate quiet, no activity."},
+    {"timestamp": "04:00:00", "location": "Front Yard", "lat": 37.4220, "lon": -122.0842, "altitude": 15.0, "battery": 87.0, "description": "Front yard quiet, no activity."},
+    {"timestamp": "05:00:00", "location": "East Perimeter", "lat": 37.4218, "lon": -122.0835, "altitude": 18.0, "battery": 85.0, "description": "East perimeter quiet, no activity."},
+    {"timestamp": "06:00:00", "location": "West Perimeter", "lat": 37.4222, "lon": -122.0855, "altitude": 18.0, "battery": 83.0, "description": "West perimeter quiet, no activity."},
+    {"timestamp": "07:00:00", "location": "Main Gate", "lat": 37.4219, "lon": -122.0840, "altitude": 14.0, "battery": 81.0, "description": "Main gate quiet, no activity."},
+    {"timestamp": "08:00:00", "location": "Front Yard", "lat": 37.4220, "lon": -122.0842, "altitude": 15.0, "battery": 79.0, "description": "Front yard quiet, no activity."},
+    {"timestamp": "09:00:00", "location": "East Perimeter", "lat": 37.4218, "lon": -122.0835, "altitude": 18.0, "battery": 77.0, "description": "East perimeter quiet, no activity."},
+    {"timestamp": "10:00:00", "location": "West Perimeter", "lat": 37.4222, "lon": -122.0855, "altitude": 18.0, "battery": 75.0, "description": "West perimeter quiet, no activity."},
+    {"timestamp": "10:30:00", "location": "Loading Dock", "lat": 37.4223, "lon": -122.0838, "altitude": 13.0, "battery": 74.0, "description": "White delivery van arrives at the loading dock.",
+      "expected": [
+        {"label": "vehicle", "attributes": {"color": "white", "make": "Unknown", "model": "Delivery Van", "activity": "delivering"}, "zone": "Loading Dock"}
+      ]
+    },
+    {"timestamp": "11:00:00", "location": "Main Gate", "lat": 37.4219, "lon": -122.0840, "altitude": 14.0, "battery": 73.0, "description": "Main gate quiet, no activity."},
+    {"timestamp": "12:00:00", "location": "Front Yard", "lat": 37.4220, "lon": -122.0842, "altitude": 15.0, "battery": 71.0, "description": "Person walks through the front yard at midday.",
+      "expected": [
+        {"label": "person", "attributes": {"activity": "walking"}, "zone": "Front Yard"}
+      ]
+    },
+    {"timestamp": "13:00:00", "location": "East Perimeter", "lat": 37.4218, "lon": -122.0835, "altitude": 18.0, "battery": 69.0, "description": "East perimeter quiet, no activity."},
+    {"timestamp": "14:00:00", "location": "West Perimeter", "lat": 37.4222, "lon": -122.0855, "altitude": 18.0, "battery": 67.0, "description": "West perimeter quiet, no activity."},
+    {"timestamp": "15:00:00", "location": "Main Gate", "lat": 37.4219, "lon": -122.0840, "altitude": 14.0, "battery": 65.0, "description": "Main gate quiet, no activity."},
+    {"timestamp": "15:30:00", "location": "Garage", "lat": 37.4221, "lon": -122.0845, "altitude": 12.0, "battery": 64.0, "description": "Gray sedan pulls into the garage and parks.",
+      "expected": [
+        {"label": "vehicle", "attributes": {"color": "gray", "activity": "parked"}, "zone": "Garage"}
+      ]
+    },
+    {"timestamp": "16:00:00", "location": "Front Yard", "lat": 37.4220, "lon": -122.0842, "altitude": 15.0, "battery": 63.0, "description": "Front yard quiet, no activity."},
+    {"timestamp": "17:00:00", "location": "East Perimeter", "lat": 37.4218, "lon": -122.0835, "altitude": 18.0, "battery": 61.0, "description": "East perimeter quiet, no activity."},
+    {"timestamp": "18:00:00", "location": "West Perimeter", "lat": 37.4222, "lon": -122.0855, "altitude": 18.0, "battery": 59.0, "description": "West perimeter quiet, no activity."},
+    {"timestamp": "19:00:00", "location": "Main Gate", "lat": 37.4219, "lon": -122.0840, "altitude": 14.0, "battery": 57.0, "description": "Main gate quiet, no activity."},
+    {"timestamp": "20:00:00", "location": "Front Yard", "lat": 37.4220, "lon": -122.0842, "altitude": 15.0, "battery": 55.0, "description": "Front yard quiet, no activity."},
+    {"timestamp": "21:00:00", "location": "East Perimeter", "lat": 37.4218, "lon": -122.0835, "altitude": 18.0, "battery": 53.0, "description": "East perimeter quiet, no activity."},
+    {"timestamp": "22:00:00", "location": "West Perimeter", "lat": 37.4222, "lon": -122.0855, "altitude": 18.0, "battery": 51.0, "description": "West perimeter quiet, no activity."},
+    {"timestamp": "23:00:00", "location": "Main Gate", "lat": 37.4219, "lon": -122.0840, "altitude": 14.0, "battery": 49.0, "description": "Main gate quiet, no activity."}
+  ]
+}

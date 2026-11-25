@@ -1,0 +1,612 @@
+{
+  "scenario_name": "night_patrol",
+  "description": "Full-day patrol with night loitering, a restricted-zone intrusion, vehicle recurrence, a daytime (non-alerting) loiterer, a delivery, an after-hours unknown vehicle, and a gradual battery drain down to a low point near 22:00.",
+  "frames": [
+    {
+      "timestamp": "00:00:00",
+      "location": "Front Yard",
+      "lat": 37.4220,
+      "lon": -122.0842,
+      "altitude": 15.0,
+      "battery": 95.0,
+      "description": "Front yard quiet, no activity."
+    },
+    {
+      "timestamp": "00:01:00",
+      "location": "Main Gate",
+      "lat": 37.4219,
+      "lon": -122.0840,
+      "altitude": 14.0,
+      "battery": 94.8,
+      "description": "Person standing near main gate, appears to be waiting.",
+      "expected": [
+        {"label": "person", "attributes": {"activity": "loitering"}, "zone": "Main Gate"}
+      ]
+    },
+    {
+      "timestamp": "00:02:00",
+      "location": "Main Gate",
+      "lat": 37.4219,
+      "lon": -122.0840,
+      "altitude": 14.0,
+      "battery": 94.6,
+      "description": "Person still standing near main gate, not moving.",
+      "expected": [
+        {"label": "person", "attributes": {"activity": "loitering"}, "zone": "Main Gate"}
+      ]
+    },
+    {
+      "timestamp": "00:03:00",
+      "location": "Main Gate",
+      "lat": 37.4219,
+      "lon": -122.0840,
+      "altitude": 14.0,
+      "battery": 94.4,
+      "description": "Person remains at main gate, lingering by the entrance.",
+      "expected": [
+        {"label": "person", "attributes": {"activity": "loitering"}, "zone": "Main Gate"}
+      ]
+    },
+    {
+      "timestamp": "00:04:00",
+      "location": "Main Gate",
+      "lat": 37.4219,
+      "lon": -122.0840,
+      "altitude": 14.0,
+      "battery": 94.2,
+      "description": "Person continues loitering at main gate.",
+      "expected": [
+        {"label": "person", "attributes": {"activity": "loitering"}, "zone": "Main Gate"}
+      ]
+    },
+    {
+      "timestamp": "00:05:00",
+      "location": "Main Gate",
+      "lat": 37.4219,
+      "lon": -122.0840,
+      "altitude": 14.0,
+      "battery": 94.0,
+      "description": "Main gate clear, person has left."
+    },
+    {
+      "timestamp": "00:30:00",
+      "location": "East Perimeter",
+      "lat": 37.4218,
+      "lon": -122.0835,
+      "altitude": 18.0,
+      "battery": 92.0,
+      "description": "East perimeter fence quiet."
+    },
+    {
+      "timestamp": "01:00:00",
+      "location": "West Perimeter",
+      "lat": 37.4222,
+      "lon": -122.0855,
+      "altitude": 18.0,
+      "battery": 90.0,
+      "description": "West perimeter clear, no activity."
+    },
+    {
+      "timestamp": "01:30:00",
+      "location": "Front Yard",
+      "lat": 37.4220,
+      "lon": -122.0842,
+      "altitude": 15.0,
+      "battery": 88.0,
+      "description": "Front yard quiet."
+    },
+    {
+      "timestamp": "02:00:00",
+      "location": "Main Gate",
+      "lat": 37.4219,
+      "lon": -122.0840,
+      "altitude": 14.0,
+      "battery": 86.0,
+      "description": "Person walks past main gate and continues down the street.",
+      "expected": [
+        {"label": "person", "attributes": {"activity": "walking"}, "zone": "Main Gate"}
+      ]
+    },
+    {
+      "timestamp": "02:30:00",
+      "location": "East Perimeter",
+      "lat": 37.4218,
+      "lon": -122.0835,
+      "altitude": 18.0,
+      "battery": 84.0,
+      "description": "East perimeter quiet."
+    },
+    {
+      "timestamp": "03:00:00",
+      "location": "Restricted Zone",
+      "lat": 37.4225,
+      "lon": -122.0850,
+      "altitude": 16.0,
+      "battery": 82.0,
+      "description": "Unknown person spotted inside the restricted zone near the rear fence.",
+      "expected": [
+        {"label": "person", "attributes": {"activity": "trespassing", "identity": "unknown"}, "zone": "Restricted Zone"}
+      ]
+    },
+    {
+      "timestamp": "03:30:00",
+      "location": "West Perimeter",
+      "lat": 37.4222,
+      "lon": -122.0855,
+      "altitude": 18.0,
+      "battery": 80.0,
+      "description": "West perimeter quiet."
+    },
+    {
+      "timestamp": "04:00:00",
+      "location": "Front Yard",
+      "lat": 37.4220,
+      "lon": -122.0842,
+      "altitude": 15.0,
+      "battery": 78.0,
+      "description": "Front yard quiet."
+    },
+    {
+      "timestamp": "04:30:00",
+      "location": "East Perimeter",
+      "lat": 37.4218,
+      "lon": -122.0835,
+      "altitude": 18.0,
+      "battery": 76.0,
+      "description": "East perimeter quiet."
+    },
+    {
+      "timestamp": "05:00:00",
+      "location": "West Perimeter",
+      "lat": 37.4222,
+      "lon": -122.0855,
+      "altitude": 18.0,
+      "battery": 74.0,
+      "description": "West perimeter quiet."
+    },
+    {
+      "timestamp": "05:30:00",
+      "location": "Front Yard",
+      "lat": 37.4220,
+      "lon": -122.0842,
+      "altitude": 15.0,
+      "battery": 72.0,
+      "description": "Front yard quiet."
+    },
+    {
+      "timestamp": "06:00:00",
+      "location": "East Perimeter",
+      "lat": 37.4218,
+      "lon": -122.0835,
+      "altitude": 18.0,
+      "battery": 70.0,
+      "description": "East perimeter quiet."
+    },
+    {
+      "timestamp": "06:30:00",
+      "location": "West Perimeter",
+      "lat": 37.4222,
+      "lon": -122.0855,
+      "altitude": 18.0,
+      "battery": 68.0,
+      "description": "West perimeter quiet."
+    },
+    {
+      "timestamp": "07:00:00",
+      "location": "Front Yard",
+      "lat": 37.4220,
+      "lon": -122.0842,
+      "altitude": 15.0,
+      "battery": 66.0,
+      "description": "Front yard quiet, early morning."
+    },
+    {
+      "timestamp": "07:30:00",
+      "location": "East Perimeter",
+      "lat": 37.4218,
+      "lon": -122.0835,
+      "altitude": 18.0,
+      "battery": 64.0,
+      "description": "East perimeter quiet."
+    },
+    {
+      "timestamp": "08:00:00",
+      "location": "West Perimeter",
+      "lat": 37.4222,
+      "lon": -122.0855,
+      "altitude": 18.0,
+      "battery": 62.0,
+      "description": "West perimeter quiet."
+    },
+    {
+      "timestamp": "08:30:00",
+      "location": "Front Yard",
+      "lat": 37.4220,
+      "lon": -122.0842,
+      "altitude": 15.0,
+      "battery": 60.0,
+      "description": "Front yard quiet."
+    },
+    {
+      "timestamp": "09:00:00",
+      "location": "East Perimeter",
+      "lat": 37.4218,
+      "lon": -122.0835,
+      "altitude": 18.0,
+      "battery": 58.0,
+      "description": "East perimeter quiet."
+    },
+    {
+      "timestamp": "09:30:00",
+      "location": "West Perimeter",
+      "lat": 37.4222,
+      "lon": -122.0855,
+      "altitude": 18.0,
+      "battery": 56.0,
+      "description": "West perimeter quiet."
+    },
+    {
+      "timestamp": "10:00:00",
+      "location": "Front Yard",
+      "lat": 37.4220,
+      "lon": -122.0842,
+      "altitude": 15.0,
+      "battery": 54.0,
+      "description": "Front yard quiet."
+    },
+    {
+      "timestamp": "10:30:00",
+      "location": "East Perimeter",
+      "lat": 37.4218,
+      "lon": -122.0835,
+      "altitude": 18.0,
+      "battery": 52.0,
+      "description": "East perimeter quiet."
+    },
+    {
+      "timestamp": "11:00:00",
+      "location": "West Perimeter",
+      "lat": 37.4222,
+      "lon": -122.0855,
+      "altitude": 18.0,
+      "battery": 50.0,
+      "description": "West perimeter quiet."
+    },
+    {
+      "timestamp": "11:30:00",
+      "location": "Front Yard",
+      "lat": 37.4220,
+      "lon": -122.0842,
+      "altitude": 15.0,
+      "battery": 48.0,
+      "description": "Front yard quiet, approaching midday."
+    },
+    {
+      "timestamp": "12:00:00",
+      "location": "Garage",
+      "lat": 37.4221,
+      "lon": -122.0845,
+      "altitude": 12.0,
+      "battery": 46.0,
+      "description": "Blue Ford F150 pulls into the garage.",
+      "expected": [
+        {"label": "vehicle", "attributes": {"color": "blue", "make": "Ford", "model": "F150", "activity": "entering"}, "zone": "Garage"}
+      ]
+    },
+    {
+      "timestamp": "12:01:00",
+      "location": "Garage",
+      "lat": 37.4221,
+      "lon": -122.0845,
+      "altitude": 12.0,
+      "battery": 45.8,
+      "description": "Blue Ford F150 parked inside the garage.",
+      "expected": [
+        {"label": "vehicle", "attributes": {"color": "blue", "make": "Ford", "model": "F150", "activity": "parked"}, "zone": "Garage"}
+      ]
+    },
+    {
+      "timestamp": "12:02:00",
+      "location": "Garage",
+      "lat": 37.4221,
+      "lon": -122.0845,
+      "altitude": 12.0,
+      "battery": 45.6,
+      "description": "Blue Ford F150 backs out of the garage and drives off.",
+      "expected": [
+        {"label": "vehicle", "attributes": {"color": "blue", "make": "Ford", "model": "F150", "activity": "leaving"}, "zone": "Garage"}
+      ]
+    },
+    {
+      "timestamp": "12:10:00",
+      "location": "Main Gate",
+      "lat": 37.4219,
+      "lon": -122.0840,
+      "altitude": 14.0,
+      "battery": 45.0,
+      "description": "Person standing near main gate in broad daylight.",
+      "expected": [
+        {"label": "person", "attributes": {"activity": "loitering"}, "zone": "Main Gate"}
+      ]
+    },
+    {
+      "timestamp": "12:11:00",
+      "location": "Main Gate",
+      "lat": 37.4219,
+      "lon": -122.0840,
+      "altitude": 14.0,
+      "battery": 44.8,
+      "description": "Person still standing near main gate.",
+      "expected": [
+        {"label": "person", "attributes": {"activity": "loitering"}, "zone": "Main Gate"}
+      ]
+    },
+    {
+      "timestamp": "12:12:00",
+      "location": "Main Gate",
+      "lat": 37.4219,
+      "lon": -122.0840,
+      "altitude": 14.0,
+      "battery": 44.6,
+      "description": "Person remains near main gate, talking on phone.",
+      "expected": [
+        {"label": "person", "attributes": {"activity": "loitering"}, "zone": "Main Gate"}
+      ]
+    },
+    {
+      "timestamp": "12:13:00",
+      "location": "Main Gate",
+      "lat": 37.4219,
+      "lon": -122.0840,
+      "altitude": 14.0,
+      "battery": 44.4,
+      "description": "Person walks away from main gate.",
+      "expected": [
+        {"label": "person", "attributes": {"activity": "walking"}, "zone": "Main Gate"}
+      ]
+    },
+    {
+      "timestamp": "12:30:00",
+      "location": "East Perimeter",
+      "lat": 37.4218,
+      "lon": -122.0835,
+      "altitude": 18.0,
+      "battery": 43.0,
+      "description": "East perimeter quiet."
+    },
+    {
+      "timestamp": "12:45:00",
+      "location": "Loading Dock",
+      "lat": 37.4223,
+      "lon": -122.0838,
+      "altitude": 13.0,
+      "battery": 41.5,
+      "description": "White delivery van arrives at the loading dock.",
+      "expected": [
+        {"label": "vehicle", "attributes": {"color": "white", "make": "Unknown", "model": "Delivery Van", "activity": "delivering"}, "zone": "Loading Dock"}
+      ]
+    },
+    {
+      "timestamp": "13:00:00",
+      "location": "West Perimeter",
+      "lat": 37.4222,
+      "lon": -122.0855,
+      "altitude": 18.0,
+      "battery": 40.0,
+      "description": "West perimeter quiet."
+    },
+    {
+      "timestamp": "13:30:00",
+      "location": "Front Yard",
+      "lat": 37.4220,
+      "lon": -122.0842,
+      "altitude": 15.0,
+      "battery": 38.0,
+      "description": "Front yard quiet."
+    },
+    {
+      "timestamp": "14:00:00",
+      "location": "East Perimeter",
+      "lat": 37.4218,
+      "lon": -122.0835,
+      "altitude": 18.0,
+      "battery": 36.0,
+      "description": "East perimeter quiet."
+    },
+    {
+      "timestamp": "14:30:00",
+      "location": "West Perimeter",
+      "lat": 37.4222,
+      "lon": -122.0855,
+      "altitude": 18.0,
+      "battery": 34.0,
+      "description": "West perimeter quiet."
+    },
+    {
+      "timestamp": "15:00:00",
+      "location": "Front Yard",
+      "lat": 37.4220,
+      "lon": -122.0842,
+      "altitude": 15.0,
+      "battery": 32.0,
+      "description": "Front yard quiet."
+    },
+    {
+      "timestamp": "15:30:00",
+      "location": "East Perimeter",
+      "lat": 37.4218,
+      "lon": -122.0835,
+      "altitude": 18.0,
+      "battery": 30.0,
+      "description": "East perimeter quiet."
+    },
+    {
+      "timestamp": "16:00:00",
+      "location": "West Perimeter",
+      "lat": 37.4222,
+      "lon": -122.0855,
+      "altitude": 18.0,
+      "battery": 28.0,
+      "description": "West perimeter quiet."
+    },
+    {
+      "timestamp": "16:30:00",
+      "location": "Garage",
+      "lat": 37.4221,
+      "lon": -122.0845,
+      "altitude": 12.0,
+      "battery": 26.0,
+      "description": "Blue Ford F150 returns and enters the garage.",
+      "expected": [
+        {"label": "vehicle", "attributes": {"color": "blue", "make": "Ford", "model": "F150", "activity": "entering"}, "zone": "Garage"}
+      ]
+    },
+    {
+      "timestamp": "17:00:00",
+      "location": "Front Yard",
+      "lat": 37.4220,
+      "lon": -122.0842,
+      "altitude": 15.0,
+      "battery": 24.0,
+      "description": "Front yard quiet, evening."
+    },
+    {
+      "timestamp": "17:30:00",
+      "location": "East Perimeter",
+      "lat": 37.4218,
+      "lon": -122.0835,
+      "altitude": 18.0,
+      "battery": 22.0,
+      "description": "East perimeter quiet."
+    },
+    {
+      "timestamp": "18:00:00",
+      "location": "West Perimeter",
+      "lat": 37.4222,
+      "lon": -122.0855,
+      "altitude": 18.0,
+      "battery": 20.0,
+      "description": "West perimeter quiet."
+    },
+    {
+      "timestamp": "18:30:00",
+      "location": "Front Yard",
+      "lat": 37.4220,
+      "lon": -122.0842,
+      "altitude": 15.0,
+      "battery": 18.0,
+      "description": "Front yard quiet."
+    },
+    {
+      "timestamp": "19:00:00",
+      "location": "East Perimeter",
+      "lat": 37.4218,
+      "lon": -122.0835,
+      "altitude": 18.0,
+      "battery": 16.0,
+      "description": "East perimeter quiet."
+    },
+    {
+      "timestamp": "19:30:00",
+      "location": "West Perimeter",
+      "lat": 37.4222,
+      "lon": -122.0855,
+      "altitude": 18.0,
+      "battery": 15.0,
+      "description": "West perimeter quiet."
+    },
+    {
+      "timestamp": "20:00:00",
+      "location": "Front Yard",
+      "lat": 37.4220,
+      "lon": -122.0842,
+      "altitude": 15.0,
+      "battery": 14.0,
+      "description": "Front yard quiet, dusk."
+    },
+    {
+      "timestamp": "20:30:00",
+      "location": "East Perimeter",
+      "lat": 37.4218,
+      "lon": -122.0835,
+      "altitude": 18.0,
+      "battery": 13.0,
+      "description": "East perimeter quiet."
+    },
+    {
+      "timestamp": "21:00:00",
+      "location": "West Perimeter",
+      "lat": 37.4222,
+      "lon": -122.0855,
+      "altitude": 18.0,
+      "battery": 12.0,
+      "description": "West perimeter quiet."
+    },
+    {
+      "timestamp": "21:30:00",
+      "location": "Front Yard",
+      "lat": 37.4220,
+      "lon": -122.0842,
+      "altitude": 15.0,
+      "battery": 10.0,
+      "description": "Front yard quiet, night."
+    },
+    {
+      "timestamp": "22:00:00",
+      "location": "East Perimeter",
+      "lat": 37.4218,
+      "lon": -122.0835,
+      "altitude": 18.0,
+      "battery": 8.0,
+      "description": "East perimeter quiet. Drone battery critically low."
+    },
+    {
+      "timestamp": "22:30:00",
+      "location": "West Perimeter",
+      "lat": 37.4222,
+      "lon": -122.0855,
+      "altitude": 18.0,
+      "battery": 9.0,
+      "description": "West perimeter quiet."
+    },
+    {
+      "timestamp": "23:00:00",
+      "location": "Front Yard",
+      "lat": 37.4220,
+      "lon": -122.0842,
+      "altitude": 15.0,
+      "battery": 11.0,
+      "description": "Front yard quiet."
+    },
+    {
+      "timestamp": "23:10:00",
+      "location": "Main Gate",
+      "lat": 37.4219,
+      "lon": -122.0840,
+      "altitude": 14.0,
+      "battery": 11.5,
+      "description": "Unfamiliar vehicle idling near main gate after hours.",
+      "expected": [
+        {"label": "vehicle", "attributes": {"color": "unknown", "make": "Unknown", "model": "Unknown", "activity": "idling", "identity": "unknown"}, "zone": "Main Gate"}
+      ]
+    },
+    {
+      "timestamp": "23:30:00",
+      "location": "East Perimeter",
+      "lat": 37.4218,
+      "lon": -122.0835,
+      "altitude": 18.0,
+      "battery": 13.0,
+      "description": "East perimeter quiet."
+    },
+    {
+      "timestamp": "23:55:00",
+      "location": "West Perimeter",
+      "lat": 37.4222,
+      "lon": -122.0855,
+      "altitude": 18.0,
+      "battery": 15.0,
+      "description": "West perimeter quiet, patrol ending."
+    }
+  ]
+}
