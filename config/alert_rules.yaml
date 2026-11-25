@@ -1,0 +1,47 @@
+# Alert Engine rule configuration (Part 5). All thresholds/windows/labels
+# used by src/dsa/alerts/engine.py live here -- nothing is hardcoded in
+# Python, per CLAUDE.md.
+
+loitering:
+  label: person
+  activity: loitering
+  min_consecutive_frames: 2
+  # a zone's loitering streak resets if the gap between consecutive
+  # loitering observations in that zone exceeds this many seconds
+  max_gap_seconds: 300
+  night_window:
+    start: "22:00:00"
+    end: "05:00:00"
+  cooldown_seconds: 300
+  severity: warning
+
+restricted_zone:
+  label: person
+  # the Analyzer already tags a person in a zone_categories.restricted zone
+  # with this activity (see rule_analyzer.py) -- this rule keys off that
+  # tag, not a hardcoded zone name
+  trigger_activity: trespassing
+  cooldown_seconds: 300
+  severity: critical
+
+unknown_vehicle:
+  label: vehicle
+  identity_unknown_value: unknown
+  after_hours_window:
+    start: "22:00:00"
+    end: "05:00:00"
+  cooldown_seconds: 300
+  severity: warning
+
+low_battery:
+  # each tier arms/disarms independently (its own hysteresis), so a single
+  # continuous drop below both thresholds fires both exactly once
+  tiers:
+    - name: warning
+      threshold_pct: 20.0
+      recover_above_pct: 25.0
+      severity: warning
+    - name: critical
+      threshold_pct: 10.0
+      recover_above_pct: 15.0
+      severity: critical

@@ -423,3 +423,124 @@ Assignment requirements/metrics satisfied (per `docs/Assignment.md`):
   literal text, is searchable) and "Reasoning & Scalability" (the
   10k-frame timing numbers and `INDEXING_NOTES.md`'s discussion of when
   this approach would need to change).
+
+---
+
+## Part 5 — Alert Engine (2026-11-26)
+
+What was generated:
+- `config/alert_rules.yaml`: one section per rule (`loitering`,
+  `restricted_zone`, `unknown_vehicle`, `low_battery`), each with its
+  label/activity/identity values, time window(s), cooldown, and severity —
+  nothing threshold-like lives in Python. `loitering.min_consecutive_frames:
+  2` and `loitering.max_gap_seconds: 300` per your review changes.
+  `low_battery.tiers` is a list of two independent tiers (`warning`
+  <20%/recover>25%, `critical` <10%/recover>15%), each with its own
+  hysteresis arm/disarm state.
+- `src/dsa/alerts/engine.py`: `AlertEngine.evaluate(frame, detections) ->
+  list[Alert]`, `AlertConfigError`, plus `reload_config()`. Implements the
+  four rules that need no persisted entity memory (rule 5 — same vehicle
+  entering N+ times — needs that and is deferred to Part 6; see the new
+  note in `docs/ARCHITECTURE.md`'s Alert Engine section).
+- `src/dsa/alerts/__init__.py`: re-exports, mirroring the `analyzer`/`index`
+  package pattern.
+- `docs/ARCHITECTURE.md`: updated the severity-vocabulary note (loitering
+  and unknown-vehicle are now `warning`, restricted-zone and battery-critical
+  are `critical` — per your review change) and added a "Part 5 scope"
+  paragraph under the Alert Engine bullet describing its short-window state
+  and the rule-5 deferral.
+
+**Design decisions made in this part (per your review instructions):**
+- **Alert.timestamp vs. the sample message.** `Alert.timestamp` is the time
+  the engine *confirms* the episode (the frame where the consecutive-frame
+  minimum is reached — `00:02:00` for the real midnight episode, now that
+  `min_consecutive_frames=2`), not the episode's start; the message embeds
+  the start time explicitly (`"...since 00:01:00"`). Rationale: the engine
+  can't know frame 1 is loitering rather than a momentary pause until the
+  minimum streak is observed, so "when was this raised" and "since when
+  has this been going on" are genuinely different timestamps, and the
+  message is where the sample's intent ("since <start>") belongs.
+- **Loitering streak reset rules** (your correction to my original design,
+  which reset a zone's streak whenever the drone wasn't currently detecting
+  loitering there, including just being elsewhere): a zone's streak now
+  resets *only* when (a) the drone's current frame is physically at that
+  zone (`frame.telemetry.location == zone`) and sees no loitering there, or
+  (b) the gap since that zone's last loitering observation exceeds
+  `max_gap_seconds`. Being elsewhere no longer clears an in-progress streak
+  — tested directly (`test_loitering_not_reset_when_drone_is_elsewhere` vs.
+  `test_loitering_resets_when_drone_observes_zone_quiet` vs.
+  `test_loitering_gap_reset`).
+- **Cooldown uses simulated (frame) time, not wall-clock**, and handles a
+  day wrap: `now_s < last_alert_s` is treated as having rolled into a new
+  day (`+86400`) rather than going negative — tested at an exact boundary
+  (`180s` elapsed across midnight, under a `300s` cooldown, suppressed;
+  `360s` elapsed, allowed).
+- **Cooldown/dedup generalized to all three detection-based rules** (the
+  prompt only named loitering explicitly), since the same "one alert per
+  ongoing condition, not one per frame" problem applies to a multi-frame
+  restricted-zone trespass or idling unknown vehicle just as much — flagging
+  this since it's broader than literally asked for.
+- **Restricted-zone rule keys off the Analyzer's existing `trespassing`
+  activity tag** (`rule_analyzer.py` already sets this for a `person` in a
+  `zone_categories.restricted` zone), not a hardcoded zone-name string —
+  avoids duplicating zone-category data into a second config file and
+  avoids a hardcoded zone name in Python. Tested directly
+  (`test_restricted_zone_requires_trespassing_tag_not_zone_string`).
+
+Real pytest output (`.venv`, `-v -s`, full suite):
+```
+collected 116 items
+... all 116 PASSED ...
+
+--- SCENARIO ACCURACY (night_patrol.json + normal_day.json) ---
+TP=19 FP=0 FN=0
+precision=1.000 recall=1.000
+--- HELD-OUT ACCURACY (tests/data/heldout_descriptions.json) ---
+TP=18 FP=0 FN=0
+precision=1.000 recall=1.000
+--- 10k-FRAME TIMING ---
+insert 10000 frames (1 transaction): 0.0431s
+query_by_time (full range):          0.0706s
+query_by_object(vehicle_type='truck'): 0.0048s
+search_text('truck'):                0.0048s
+
+116 passed in 0.52s
+```
+28 of those 116 are new (`tests/test_alert_engine.py`); the other 88 are
+the unchanged Part 2–4 suite, confirming no regression.
+
+Review / customize:
+- Default thresholds (`min_consecutive_frames=2`, `max_gap_seconds=300`,
+  `cooldown_seconds=300` across all three rules, `recover_above_pct=25.0`/
+  `15.0`) are proposals sized to exercise the real scenario data cleanly —
+  worth a deliberate second look before relying on them for a real
+  deployment, since they weren't derived from any real-world loitering/
+  battery-recovery timing data.
+- The generalized cooldown on restricted-zone and unknown-vehicle (not just
+  loitering) means a trespasser staying in a restricted zone for several
+  minutes only alerts once per `cooldown_seconds`, not continuously — this
+  was my call, not explicitly requested; reconsider if you'd rather have a
+  trespass re-alert on every frame regardless of cooldown.
+- `AlertEngine` is a stateful object (loitering streaks, battery arm/disarm,
+  cooldown timestamps all live on the instance) — reusing one instance
+  across unrelated scenario runs, or two drones, will cross-contaminate
+  that state; each run/drone needs its own `AlertEngine()`.
+- Low-battery alerts carry no `entity_id` (telemetry-only, matches
+  `Alert`'s existing nullable-by-omission shape); loitering/restricted/
+  vehicle alerts also currently carry no `entity_id` even though they're
+  object-driven, since there's no Context Memory yet to supply one — this
+  will likely need revisiting in Part 6.
+
+Assignment requirements/metrics satisfied (per `docs/Assignment.md`):
+- Core Requirement 1 (Real-time rule-based alerts) — this part *is* that
+  requirement: declarative rules, configurable thresholds, dedup/cooldown,
+  and a console-ready `list[Alert]` output per frame.
+- Core Requirement 5 (QA & Testing) — exact-expectation tests against both
+  real scenarios (not just synthetic cases), plus boundary, hysteresis,
+  dedup, gap-reset, "elsewhere vs. observed-quiet," day-wrap, config-reload,
+  and malformed-config tests.
+- Contributes to "Correctness & Model Performance" (the exact
+  `night_patrol.json`/`normal_day.json` alert-count assertions are the
+  evidence) and "Reasoning & Scalability" (the short-window-vs-persisted-
+  memory tradeoff is explicit, with rule 5's deferral to Part 6 documented
+  rather than faked with a stub).

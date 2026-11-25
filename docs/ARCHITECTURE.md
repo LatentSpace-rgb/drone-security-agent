@@ -81,6 +81,28 @@ not required for the core pipeline or its tests.
   triggering `frame_id`) and fires a Notification — it does not write to
   the Event Log; that is populated directly by the pipeline (see below).
 
+  **Part 5 scope.** `AlertEngine.evaluate(frame, detections) -> list[Alert]`
+  implements the four rules that need no persisted entity history: person
+  loitering at night, person in a restricted zone, unknown vehicle after
+  hours, and low battery (two independent hysteresis tiers: warning <20%,
+  critical <10%). It takes `(frame, detections)` directly rather than a
+  Context Memory update, and keeps its own short-window, in-memory state
+  across calls within one run — a per-zone loitering streak (reset when the
+  drone observes that zone and sees no loitering, or when the gap between
+  loitering observations exceeds a configurable `max_gap_seconds`; *not*
+  reset merely because the drone is looking elsewhere), per-tier battery
+  arm/disarm flags, and a per-`(rule, key)` cooldown timestamp (computed
+  from frame timestamps / simulated time, wrapping correctly across
+  midnight) so an ongoing condition produces one alert, not one per frame.
+  All of this is config-driven from `config/alert_rules.yaml` — labels,
+  activity/identity values, windows, thresholds, cooldowns, and severities
+  are none of them hardcoded in Python. **Rule 5** (the same vehicle
+  entering N+ times) needs cross-session entity identity to know it's the
+  *same* vehicle, which this short-window engine deliberately doesn't have
+  — it's deferred to Part 6 (Context Memory), at which point the engine's
+  inputs likely grow to include Context Memory entity-update events
+  alongside raw telemetry, matching (a)/(b) above.
+
 - **Event Log.** Append-only record of everything that happened
   (`events` table), fed directly by the pipeline — Analyzer detections
   (a sighting happened) and Context Memory (entity entered/left, visit
@@ -220,9 +242,13 @@ CREATE INDEX idx_alerts_timestamp ON alerts(timestamp);
 
 `severity` vocabulary (fixed by `dsa.models.Severity`, a `Literal`, not freeform
 text): `"info"` (logged context, no response needed), `"warning"` (worth a
-look, e.g. an unknown vehicle after hours or a daytime loiterer flagged for
-review), `"critical"` (needs attention now, e.g. nighttime loitering or a
-restricted-zone intrusion).
+look, e.g. nighttime loitering, an unknown vehicle after hours, a daytime
+loiterer flagged for review, or a battery-warning crossing), `"critical"`
+(needs attention now, e.g. a restricted-zone intrusion or a
+battery-critical crossing). Per-rule severity is itself a config value in
+`config/alert_rules.yaml` (see the Alert Engine section below), not
+hardcoded in Python — the mapping above is this project's current choice,
+not a fixed property of the rule.
 
 ## Scalability Notes
 
