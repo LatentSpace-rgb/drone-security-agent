@@ -1,0 +1,125 @@
+[
+  {
+    "description": "Someone is hanging around the front gate",
+    "location": "Main Gate",
+    "expected": [
+      {"label": "person", "attributes": {"activity": "loitering"}, "zone": "Main Gate"}
+    ]
+  },
+  {
+    "description": "A silver pickup stops outside the garage",
+    "location": "Garage",
+    "expected": [
+      {"label": "vehicle", "attributes": {"color": "silver"}, "zone": "Garage"}
+    ]
+  },
+  {
+    "description": "Nothing unusual along the east fence tonight",
+    "location": "East Perimeter",
+    "expected": []
+  },
+  {
+    "description": "Someone is standing still near the main gate",
+    "location" : "Main Gate",
+    "expected" : [
+      {"label": "person", "attributes": {"activity": "loitering"}, "zone": "Main Gate"}
+    ]
+  }, 
+  {
+    "description": "A red Toyota corolla is leaving the garage", 
+    "location": "Garage", 
+    "expected": [
+      {"label": "vehicle", "attributes": {"color": "red", "make": "Toyota", "activity": "leaving", "model": "Corolla"}, "zone": "Garage"}
+    ]
+  },
+  {
+  "description": "A person at the main gate standing still waving to the red corolla parked in garage",
+  "location": "Garage",
+  "expected": [
+    {"label": "person", "attributes": {"activity": "loitering"}, "zone": "Main Gate"},
+    {"label": "vehicle", "attributes": {"color": "red", "model": "Corolla", "activity": "parked"}, "zone": "Garage"}
+  ]
+  },
+  {
+    "description": "A suspicious guy is pacing back and forth, he has been standing there for a while.",
+    "location": "West Perimeter",
+    "expected": [
+      {"label": "person", "attributes": {"activity": "loitering"}, "zone": "West Perimeter"}
+    ]
+  },
+  {
+    "description": "A red Toyota Corolla pulls into the driveway.",
+    "location": "Garage",
+    "expected": [
+      {"label": "vehicle", "attributes": {"color": "red", "make": "Toyota", "model": "Corolla", "activity": "entering"}, "zone": "Garage"}
+    ]
+  },
+  {
+    "description": "The red Toyota reverses and speeds away.",
+    "location": "Garage",
+    "expected": [
+      {"label": "vehicle", "attributes": {"color": "red", "make": "Toyota", "activity": "leaving"}, "zone": "Garage"}
+    ]
+  },
+  {
+    "description": "An unfamiliar black van is sitting with its engine running.",
+    "location": "Main Gate",
+    "expected": [
+      {"label": "vehicle", "attributes": {"color": "black", "activity": "idling", "identity": "unknown"}, "zone": "Main Gate"}
+    ]
+  },
+  {
+    "description": "An unfamiliar figure climbs over the back fence.",
+    "location": "Restricted Zone",
+    "expected": [
+      {"label": "person", "attributes": {"activity": "trespassing", "identity": "unknown"}, "zone": "Restricted Zone"}
+    ]
+  },
+  {
+    "description": "A person is waving at a white delivery truck near the loading area.",
+    "location": "Loading Dock",
+    "expected": [
+      {"label": "person", "attributes": {}, "zone": "Loading Dock"},
+      {"label": "vehicle", "attributes": {"color": "white", "activity": "delivering"}, "zone": "Loading Dock"}
+    ]
+  },
+  {
+    "description": "A blue sedan is parked while an unidentified guy strolls past it.",
+    "location": "Front Yard",
+    "expected": [
+      {"label": "vehicle", "attributes": {"color": "blue", "activity": "parked"}, "zone": "Front Yard"},
+      {"label": "person", "attributes": {"activity": "walking", "identity": "unknown"}, "zone": "Front Yard"}
+    ]
+  },
+  {
+    "description": "All calm here, nobody around.",
+    "location": "Garage",
+    "expected": []
+  },
+  {
+    "description": "Person at the main gate, the rest of the perimeter is quiet.",
+    "location": "Main Gate",
+    "expected": [
+      {"label": "person", "attributes": {}, "zone": "Main Gate"}
+    ]
+  },
+  {
+    "description": "A large animal crosses the lawn.",
+    "location": "Front Yard",
+    "expected": []
+  },
+  {
+    "description": "A bLuE hOnda CiViC is pArKed.",
+    "location": "Front Yard",
+    "expected": [
+      {"label": "vehicle", "attributes": {"color": "blue", "make": "Honda", "model": "Civic", "activity": "parked"}, "zone": "Front Yard"}
+    ]
+  },
+  {
+    "description": "An unidentifed prson is lurkng outside.",
+    "location": "Front Yard",
+    "expected": [
+      {"label": "person", "attributes": {"activity": "loitering", "identity": "unknown"}, "zone": "Front Yard"}
+    ]
+  }
+]

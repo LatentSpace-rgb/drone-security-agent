@@ -169,3 +169,133 @@ Assignment requirements/metrics satisfied (per `docs/Assignment.md`):
 - Contributes to "Correctness & Model Performance" (typed, validated data
   shapes) and "Documentation & Code Quality" (tested, typed, docstringed
   modules) assessment metrics.
+
+---
+
+## Part 3 — Analyzer: text → structured Detections (2026-11-25)
+
+What was generated:
+- `src/dsa/analyzer/base.py`: abstract `Analyzer` with `analyze(frame) ->
+  list[Detection]`.
+- `src/dsa/analyzer/rule_analyzer.py`: `RuleBasedAnalyzer` — segments a
+  description on sentence/connector boundaries, further splits a segment
+  that names two different-labeled entities with no connector (cutting at
+  the nearest preposition so modifiers stay with the right entity, e.g.
+  "...waving at a white delivery truck"), then walks segments carrying an
+  "open entity" so a label-less trailing clause (e.g. "...and drives off")
+  merges into the entity opened earlier instead of being dropped. Absence
+  phrases ("quiet", "has left", …) are checked per segment, not per frame,
+  so a real detection earlier in a description survives a "quiet" clause
+  later in it. Zone comes from a zone name literally in the segment's
+  text, else `frame.telemetry.location`. All vocab/zone tables live in
+  `config/vocab.yaml` — nothing zone-related is hardcoded in code.
+- `config/vocab.yaml`: person/vehicle keywords, colors, make/model pairs,
+  identity-unknown and absence phrases, person/vehicle activity synonym
+  tables (with basic verb-form coverage — "loiter/loiters/loitering",
+  etc.), zone names and zone *categories* (`restricted`, `loading`,
+  `gate` — only `restricted` is consulted by the Analyzer today, to
+  trigger `trespassing`; the others are pre-populated for the Alert
+  Engine, a later part).
+- Typo tolerance via `difflib` (stdlib, no new dependency): a per-word
+  normalization pass before matching, gated by a length floor (5 chars)
+  and a 0.9 cutoff.
+- `docs/ARCHITECTURE.md`: added a note that the Analyzer labels observed
+  activity from language alone, in any zone — duration/time-of-day/zone
+  *judgment* (is this alert-worthy) is explicitly the Alert Engine's job,
+  later. This also means the daytime loiterer in `night_patrol.json`
+  (12:10–12:13) is labeled `loitering` exactly like the midnight one; the
+  Analyzer itself makes no day/night distinction.
+- `tests/test_analyzer.py`: 15 hand-written unit cases (incl. both of your
+  correction examples — the per-segment-absence case and the
+  no-connector dual-object cases) plus edge cases (empty/whitespace,
+  unrecognized object, mixed case, a typo), a scenario accuracy report
+  over both `data/scenarios/*.json` files, and a held-out accuracy report
+  over your real `tests/data/heldout_descriptions.json` (read, not
+  modified or created — it already had your 18 real entries).
+- **New dependency**: `PyYAML`, added to `requirements.txt` — needed to
+  parse `config/vocab.yaml`; it was already present transitively via
+  `langchain`, but the Analyzer is the first code to `import yaml`
+  directly.
+
+**A real bug the held-out test caught, fixed in code (not vocab.yaml):**
+the first version of `_fuzzy_normalize` used cutoff 0.8 with no length
+floor. Running the held-out set surfaced it immediately: `"an"` was being
+"corrected" to `"van"` (ratio 0.80) and `"for"` to `"ford"` (ratio 0.857)
+— both short, common words colliding with short vocab words purely from
+string-length sensitivity in difflib's ratio — and separately `"talking"`
+was colliding with `"walking"` (ratio 0.857) in the scenario data, which
+silently overwrote a correct `loitering` activity with `walking` on one
+`night_patrol.json` frame. Fixed by raising the cutoff to 0.9 and adding a
+5-character minimum before a word is even considered for fuzzy
+correction. This is a code fix to the matching logic, not a vocab.yaml
+change — no vocab words were added, removed, or reworded in response to
+held-out results, per your instruction.
+
+Real pytest output (`.venv`, after that fix, `-v -s`):
+```
+collected 70 items
+... all 70 PASSED ...
+
+--- SCENARIO ACCURACY (night_patrol.json + normal_day.json) ---
+TP=19 FP=0 FN=0
+precision=1.000 recall=1.000
+activity_accuracy=1.0
+3 mismatch(es):
+  - [night_patrol@12:45:00] attribute mismatch: expected_extra={'make': 'Unknown', 'model': 'Delivery Van'} actual={'color': 'white', 'activity': 'delivering'}
+  - [night_patrol@23:10:00] attribute mismatch: expected_extra={'color': 'unknown', 'make': 'Unknown', 'model': 'Unknown'} actual={'identity': 'unknown', 'activity': 'idling'}
+  - [normal_day@10:30:00] attribute mismatch: expected_extra={'make': 'Unknown', 'model': 'Delivery Van'} actual={'color': 'white', 'activity': 'delivering'}
+
+--- HELD-OUT ACCURACY (tests/data/heldout_descriptions.json) ---
+TP=18 FP=0 FN=0
+precision=1.000 recall=1.000
+activity_accuracy=1.0
+no mismatches
+
+70 passed in 0.21s
+```
+
+**Correction applied after review**: the 3 scenario mismatches above were
+a pre-existing Part 2 issue — `expected` ground truth used literal
+placeholder strings (`make`/`model`/`color`: `"Unknown"`/`"unknown"`) for
+attributes the description never actually states. Fixed by editing those
+3 `expected` blocks (2 in `night_patrol.json` at 12:45:00 and 23:10:00,
+1 in `normal_day.json` at 10:30:00) to drop the placeholder keys, keeping
+only attributes the text supports — e.g. the delivery van's `expected`
+is now `{"color": "white", "activity": "delivering"}` with no
+`make`/`model`, matching how your held-out set's own gold answers already
+handle generic vehicles. No change was made to the Analyzer or
+`config/vocab.yaml`. Re-running pytest after that edit:
+```
+--- SCENARIO ACCURACY (night_patrol.json + normal_day.json) ---
+TP=19 FP=0 FN=0
+precision=1.000 recall=1.000
+activity_accuracy=1.0
+no mismatches
+
+70 passed in 0.13s
+```
+
+Review / customize:
+- `_detect_label` breaks ties in favor of "person" when (rarely) a single
+  already-split segment somehow still contains both a person and a
+  vehicle trigger — shouldn't happen given the dual-label splitting, but
+  it's an arbitrary tie-break worth knowing about.
+- Typo tolerance is deliberately narrow (whole-word fuzzy correction at a
+  conservative threshold) — it handles the three typos in held-out #18 but
+  makes no general claim beyond that; `test_typo_does_not_crash` only
+  asserts no crash, not correctness, for a second typo'd case.
+- `config/vocab.yaml`'s `zone_categories.loading` and `.gate` are defined
+  but unused by the Analyzer itself right now — they're there for the
+  Alert Engine (per the new ARCHITECTURE.md note) and may need revisiting
+  once that part is built.
+
+Assignment requirements/metrics satisfied (per `docs/Assignment.md`):
+- Core Requirement 3 (Development/Prototype) — "Use AI to generate at
+  least one core component (e.g., object detection logic...)" — this part
+  *is* that component.
+- Core Requirement 5 (QA & Testing) — unit tests, two correction-driven
+  regression tests, and two independent accuracy reports (scenario +
+  held-out) with every mismatch listed, not just a pass/fail.
+- Contributes to "Correctness & Model Performance" (the accuracy reports
+  above are the actual evidence for this) and "Experimentation &
+  Innovation" (the segment/open-entity design for multi-object sentences).

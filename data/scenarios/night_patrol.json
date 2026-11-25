@@ -383,7 +383,7 @@
       "battery": 41.5,
       "description": "White delivery van arrives at the loading dock.",
       "expected": [
-        {"label": "vehicle", "attributes": {"color": "white", "make": "Unknown", "model": "Delivery Van", "activity": "delivering"}, "zone": "Loading Dock"}
+        {"label": "vehicle", "attributes": {"color": "white", "activity": "delivering"}, "zone": "Loading Dock"}
       ]
     },
     {
@@ -587,7 +587,7 @@
       "battery": 11.5,
       "description": "Unfamiliar vehicle idling near main gate after hours.",
       "expected": [
-        {"label": "vehicle", "attributes": {"color": "unknown", "make": "Unknown", "model": "Unknown", "activity": "idling", "identity": "unknown"}, "zone": "Main Gate"}
+        {"label": "vehicle", "attributes": {"activity": "idling", "identity": "unknown"}, "zone": "Main Gate"}
       ]
     },
     {

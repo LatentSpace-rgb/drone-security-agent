@@ -1,0 +1,165 @@
+# Vocabulary/synonym tables for src/dsa/analyzer/rule_analyzer.py.
+# Edit this file to add synonyms, makes/models, zones, or activities —
+# none of that lives in code (see CLAUDE.md).
+
+person_keywords:
+  - person
+  - man
+  - woman
+  - someone
+  - individual
+  - guy
+  - figure
+
+vehicle_keywords:
+  - vehicle
+  - truck
+  - van
+  - sedan
+  - car
+  - pickup
+
+colors:
+  - blue
+  - white
+  - gray
+  - grey
+  - black
+  - red
+  - green
+  - silver
+
+makes_models:
+  - make: Ford
+    model: F150
+  - make: Toyota
+    model: Corolla
+  - make: Honda
+    model: Civic
+
+identity_unknown_keywords:
+  - unknown
+  - unfamiliar
+  - unidentified
+
+absence_phrases:
+  - no activity
+  - nothing to report
+  - nothing unusual
+  - clear
+  - quiet
+  - calm
+  - has left
+  - nobody around
+
+person_activities:
+  loitering:
+    - loiter
+    - loiters
+    - loitering
+    - stand
+    - stands
+    - standing
+    - wait
+    - waits
+    - waiting
+    - linger
+    - lingers
+    - lingering
+    - not moving
+    - remain
+    - remains
+    - hanging around
+    - pace
+    - paces
+    - pacing
+    - lurk
+    - lurks
+    - lurking
+  walking:
+    - walk
+    - walks
+    - walking
+    - walks away
+    - walk past
+    - continues down the street
+    - stroll
+    - strolls
+    - strolling
+
+vehicle_activities:
+  entering:
+    - pull into
+    - pulls into
+    - pulling into
+    - enter
+    - enters
+    - entering
+    - returns and enters
+    - pull in
+    - pulls in
+  parked:
+    - park
+    - parks
+    - parked
+    - parking
+  leaving:
+    - back out
+    - backs out
+    - backing out
+    - drive off
+    - drives off
+    - driving off
+    - leave
+    - leaves
+    - leaving
+    - reverse
+    - reverses
+    - reversing
+    - speed away
+    - speeds away
+    - speeding away
+  delivering:
+    - arrive at the loading dock
+    - arrives at the loading dock
+    - arrive
+    - arrives
+    - arriving
+    - delivery
+    - deliver
+    - delivers
+    - delivering
+  idling:
+    - idle
+    - idles
+    - idling
+    - engine running
+
+zone_names:
+  - Main Gate
+  - Garage
+  - Restricted Zone
+  - Loading Dock
+  - Front Yard
+  - East Perimeter
+  - West Perimeter
+
+# Zone semantics (per-category behavior) live here too, not in code.
+zone_categories:
+  restricted:
+    - Restricted Zone
+  loading:
+    - Loading Dock
+  gate:
+    - Main Gate
+
+# Prepositions used to find a sensible split point when one segment names
+# two different-labeled entities with no sentence/connector between them
+# (e.g. "a person ... waving at a white delivery truck").
+split_prepositions:
+  - at
+  - to
+  - near
+  - with
+  - beside
+  - by

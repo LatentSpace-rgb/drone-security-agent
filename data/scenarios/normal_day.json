@@ -15,7 +15,7 @@
     {"timestamp": "10:00:00", "location": "West Perimeter", "lat": 37.4222, "lon": -122.0855, "altitude": 18.0, "battery": 75.0, "description": "West perimeter quiet, no activity."},
     {"timestamp": "10:30:00", "location": "Loading Dock", "lat": 37.4223, "lon": -122.0838, "altitude": 13.0, "battery": 74.0, "description": "White delivery van arrives at the loading dock.",
       "expected": [
-        {"label": "vehicle", "attributes": {"color": "white", "make": "Unknown", "model": "Delivery Van", "activity": "delivering"}, "zone": "Loading Dock"}
+        {"label": "vehicle", "attributes": {"color": "white", "activity": "delivering"}, "zone": "Loading Dock"}
       ]
     },
     {"timestamp": "11:00:00", "location": "Main Gate", "lat": 37.4219, "lon": -122.0840, "altitude": 14.0, "battery": 73.0, "description": "Main gate quiet, no activity."},

@@ -50,7 +50,14 @@ not required for the core pipeline or its tests.
 
 - **Analyzer (default).** Rule/text-based: parses the simulated frame
   description into structured detections (label, color, make, model,
-  activity, zone) with no ML dependency — fully offline.
+  activity, zone) with no ML dependency — fully offline. **Scope note:**
+  the Analyzer labels an *observed* activity (e.g. `loitering`) from
+  language alone, in any zone, with no notion of whether that occurrence
+  is alert-worthy. Duration, time-of-day, and zone-based judgment calls
+  are the Alert Engine's job, not the Analyzer's — e.g. the daytime
+  loiterer at the main gate (12:10–12:13 in `night_patrol.json`) is
+  labeled `loitering` exactly like the midnight one; whether either one
+  alerts is a policy decision made downstream, in a later part.
 
 - **Analyzer (optional, later part).** A BLIP-based VLM analyzer consuming
   real video frames, implementing the same Analyzer interface so it can be

@@ -3,3 +3,4 @@ langchain
 langchain-anthropic
 pydantic
 rich
+PyYAML
