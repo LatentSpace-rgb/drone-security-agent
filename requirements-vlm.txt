@@ -1,0 +1,6 @@
+# Optional extras for vision/local-model work.
+# Install only when a part explicitly requires on-device vision/ML:
+#   pip install -r requirements.txt -r requirements-vlm.txt
+opencv-python
+transformers
+torch

@@ -1,0 +1,5 @@
+pytest
+langchain
+langchain-anthropic
+pydantic
+rich
