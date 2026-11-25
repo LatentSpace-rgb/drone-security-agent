@@ -299,3 +299,127 @@ Assignment requirements/metrics satisfied (per `docs/Assignment.md`):
 - Contributes to "Correctness & Model Performance" (the accuracy reports
   above are the actual evidence for this) and "Experimentation &
   Innovation" (the segment/open-entity design for multi-object sentences).
+
+---
+
+## Part 4 — Frame Index: SQLite + FTS5 (2026-11-25)
+
+**FTS5 availability check (asked for explicitly)**: confirmed directly —
+SQLite 3.45.1 (bundled with this Python 3.11.9 venv's `sqlite3` module)
+creates and queries an `fts5` virtual table with no extra install. Also
+asserted as a real test (`test_fts5_is_available`), not just this chat.
+
+What was generated:
+- **`vehicle_type` added to the Analyzer first** (Part 3 follow-up, not
+  Part 4 code): `config/vocab.yaml` gained a `model_types` mapping
+  (`F150→truck`, `Corolla`/`Civic→car`, `Delivery Van→van`, plus generic
+  nouns `truck`/`van`/`sedan`/`car`/`pickup` mapped to themselves/`car`),
+  and `rule_analyzer.py`'s `_merge` now sets
+  `attributes["vehicle_type"]` for vehicle entities. Re-ran all of Part
+  3's tests after this change — 6 of my own hand-written unit-test
+  expectations needed updating to include the new field (not a
+  regression; they hardcode exact `Detection` equality). **The two
+  required accuracy reports did not regress**: scenario and held-out are
+  still precision=1.000/recall=1.000/no mismatches, because `vehicle_type`
+  is purely additive and neither ground-truth file asserts it. No other
+  vocab entries were touched.
+- `src/dsa/index/frame_index.py`: `FrameIndex` — schema
+  (`frames`/`frames_fts`/`detections`/`entities`/`entity_visits`, the
+  last two created but unfilled per your instruction), `add_frame`,
+  `add_frames_batch` (one transaction via `with self._conn:` — a raised
+  `sqlite3.Error` anywhere in the batch rolls back everything inserted so
+  far in that call, re-raised as `FrameIndexError`), `query_by_time`
+  (inclusive both ends), `query_by_object` (label/color/make/model/
+  vehicle_type/activity/zone/time-range, all optional and AND-combined,
+  built as parameterized `"col = ?"` fragments — no value is ever
+  string-formatted into SQL), `search_text` (FTS5, bm25-ranked),
+  `count_by_label`, `get_frame`, `get_detections`. `PRAGMA foreign_keys =
+  ON` set on the connection.
+- **Schema change vs. the `docs/ARCHITECTURE.md` I wrote in Part 1**: added
+  an `identity` column to `detections` (real Analyzer output —
+  `attributes["identity"]="unknown"` — had nowhere to live) and a
+  `vehicle_type` column (this part's new attribute). Updated
+  `ARCHITECTURE.md`'s schema block to match, and also corrected its
+  `frames_fts` definition: it's no longer the external-content-over-
+  `frames.description` table I originally wrote — see the content-design
+  change below.
+- **FTS content = description + detection fields** (not just description):
+  `_build_fts_content` concatenates each frame's description with every
+  detection's `label`/`color`/`make`/`model`/`vehicle_type`/`activity`/
+  `identity`/`zone`. This is *why* `search_text("truck")` finds the F150
+  frames — the raw text only ever says "F150", never "truck";
+  `vehicle_type` is Analyzer-derived and folded into the indexed text at
+  write time. `frames_fts` is now a standalone FTS5 table (`content`
+  column, `tokenize = 'porter unicode61'`), populated manually alongside
+  `frames`/`detections` in the same insert — not SQLite's external-content
+  mode, since the content no longer mirrors a single source column.
+- `search_text`'s query handling: split the query into words, quote each
+  individually (doubling internal `"`), join with spaces. FTS5 ANDs
+  adjacent quoted terms by default, so multi-word queries still require
+  every word, but every special character (`"`, `*`, `AND`/`OR`/`NOT`,
+  `-`, parens) is matched as literal text inside quotes — never parsed as
+  FTS5 query syntax. Documented, with the tradeoff (no exposed
+  phrase/boolean query language), in `docs/INDEXING_NOTES.md`.
+- `docs/INDEXING_NOTES.md`: the FTS5 explanation above, why not a vector
+  DB yet (offline-by-default, small per-run data volume, literal queries
+  are what's actually required), when I'd switch to embeddings
+  (semantic/paraphrase queries, multi-drone/long-retention scale, synonym
+  growth outpacing `vocab.yaml`), and the one-DB-per-run note below.
+- **One DB per run, documented**: `frames.id` = `Frame.frame_id`, and the
+  Simulator assigns that sequentially *per scenario file* — so
+  `night_patrol.json` and `normal_day.json` both start at 1. Loading two
+  scenarios into the same `FrameIndex` would collide. Noted in
+  `INDEXING_NOTES.md`; this part never indexes two scenarios into one
+  instance.
+- `tests/test_frame_index.py`: FTS5 sanity check, round-trip, inclusive
+  time-range boundaries, combined object+time filtering, batch atomicity
+  (duplicate `frame_id` → nothing from that batch persists, including the
+  batch's own earlier, individually-valid item), empty-index queries,
+  7 special-character `search_text` cases (`"`, `*`, `AND`, an
+  injection-shaped string, two operator words, a mid-word `*`, and empty
+  string) — all assert "doesn't crash, returns a list", `count_by_label`,
+  a full `Simulator → RuleBasedAnalyzer → FrameIndex` integration test
+  over `night_patrol.json`, and a 10k-synthetic-frame timing test.
+
+Real pytest output (`.venv`, `-v -s`):
+```
+collected 88 items
+... all 88 PASSED ...
+
+--- 10k-FRAME TIMING ---
+insert 10000 frames (1 transaction): 0.0444s
+query_by_time (full range):          0.0693s
+query_by_object(vehicle_type='truck'): 0.0043s
+search_text('truck'):                0.0058s
+
+88 passed in 0.39s
+```
+
+Review / customize:
+- `query_by_object`/`search_text` return `list[Frame]` (distinct matching
+  frames), not detections — if a frame has multiple detections and only
+  one matches a filter, you get the frame but not which detection matched
+  without a follow-up `get_detections(frame_id)` call. This was a
+  judgment call for this part's scope; flagging it in case the later
+  Query API wants detection-level results directly.
+- `search_text`'s literal-word-AND behavior (see above) means there's
+  currently no way to do an exact phrase or OR/NOT query — intentional
+  for now, not reconsidered against any real requirement yet.
+- The `entities`/`entity_visits` tables exist but nothing writes to them;
+  they'll need the Context Memory part to do anything.
+- `FrameIndex` catches `sqlite3.Error` (broad) and re-raises as
+  `FrameIndexError` — this also catches programming errors (e.g. a typo'd
+  column name), not just the duplicate-key case it's tested against.
+
+Assignment requirements/metrics satisfied (per `docs/Assignment.md`):
+- Core Requirement 4 (Cross-Domain/Indexing) — "a basic frame-by-frame
+  indexing system stored in a database with timestamps," queryable by
+  time or object, is exactly this part.
+- Expected Output "Indexed Frames: Queryable by time or object" —
+  `query_by_time`/`query_by_object`/`search_text` are the direct
+  implementation of that line.
+- Contributes to "Experimentation & Innovation" (deriving `vehicle_type`
+  and folding it into the FTS content so a derived attribute, not just
+  literal text, is searchable) and "Reasoning & Scalability" (the
+  10k-frame timing numbers and `INDEXING_NOTES.md`'s discussion of when
+  this approach would need to change).

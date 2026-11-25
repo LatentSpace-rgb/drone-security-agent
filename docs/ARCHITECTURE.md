@@ -146,22 +146,29 @@ CREATE TABLE frames (
 );
 CREATE INDEX idx_frames_timestamp ON frames(timestamp);
 
--- full-text search over frame text, for keyword queries
+-- full-text search, keyed by frame_id (rowid). Standalone (not an
+-- external-content table over frames.description): its content is each
+-- frame's description PLUS every one of its detections' label/attributes/
+-- zone, so e.g. searching "truck" finds a frame whose raw text only says
+-- "F150" (vehicle_type is Analyzer-derived, not literal text). Porter
+-- stemming so "trucks"/"truck" and similar match each other.
 CREATE VIRTUAL TABLE frames_fts USING fts5(
-    description, content='frames', content_rowid='id'
+    content, tokenize = 'porter unicode61'
 );
 
 -- structured detections, one row per detected object per frame
 CREATE TABLE detections (
-    id        INTEGER PRIMARY KEY,
-    frame_id  INTEGER NOT NULL REFERENCES frames(id),
-    timestamp TEXT NOT NULL,   -- denormalized from frames, for direct indexing
-    label     TEXT NOT NULL,   -- e.g. "truck", "person"
-    color     TEXT,
-    make      TEXT,
-    model     TEXT,
-    activity  TEXT,
-    zone      TEXT
+    id           INTEGER PRIMARY KEY,
+    frame_id     INTEGER NOT NULL REFERENCES frames(id),
+    timestamp    TEXT NOT NULL,   -- denormalized from frames, for direct indexing
+    label        TEXT NOT NULL,   -- e.g. "vehicle", "person"
+    color        TEXT,
+    make         TEXT,
+    model        TEXT,
+    vehicle_type TEXT,            -- coarse type derived from model/generic noun (truck/van/car/...)
+    activity     TEXT,
+    identity     TEXT,            -- "unknown" when the Analyzer can't identify who/what this is
+    zone         TEXT
 );
 CREATE INDEX idx_detections_timestamp ON detections(timestamp);
 CREATE INDEX idx_detections_label ON detections(label);
