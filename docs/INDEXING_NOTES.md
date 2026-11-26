@@ -28,6 +28,17 @@ into tokens on Unicode word boundaries, and the Porter stemmer folds
 "trucks"/"truck", "parking"/"park", etc. together, so near-miss word forms
 still match without needing every inflection spelled out in `vocab.yaml`.
 
+**Result order (Part 7 correction):** `search_text` orders its results by
+`frames.timestamp`, not by FTS5's `bm25()` relevance ranking, even though
+FTS5 computes bm25 internally regardless. This project's queries are
+"which frames mention X" (an investigative, chronological read), not "find
+the single best-matching frame," so every query method —
+`query_by_time`/`query_by_object`/`search_text` — now returns results in
+the same time order. An earlier version of `search_text` ordered by
+`bm25(frames_fts)`, which could return e.g. frames 30, 31, 46, 32 instead
+of 30, 31, 32, 46 for a multi-frame match — confusing for a CLI query
+result a person is reading top to bottom.
+
 ### `search_text` query handling
 
 The raw query string is **not** passed to FTS5 as-is. It's split on

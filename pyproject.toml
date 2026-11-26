@@ -8,6 +8,9 @@ version = "0.0.1"
 description = "Drone security agent"
 requires-python = ">=3.11"
 
+[project.scripts]
+dsa = "dsa.cli:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

@@ -16,7 +16,7 @@ import yaml
 from dsa.alerts import AlertEngine
 from dsa.analyzer import RuleBasedAnalyzer
 from dsa.index import FrameIndex
-from dsa.memory import EntityTracker, MemoryConfigError
+from dsa.memory import EntityTracker, MemoryConfigError, TrackedEntity
 from dsa.models import Alert, Detection, Event, Frame, Telemetry
 from dsa.simulator import Simulator
 
@@ -82,27 +82,36 @@ def test_f150_has_two_visits_in_garage(night_patrol_run: tuple[EntityTracker, li
 
 def test_white_van_one_visit(night_patrol_run: tuple[EntityTracker, list[Event]]) -> None:
     tracker, events = night_patrol_run
-    created = next(e for e in events if e.message.startswith("New entity observed: White at Loading Dock"))
+    # color="white" alone makes it identifiable -> persistent (new_entity),
+    # and vehicle_type="van" (from "van" in the text) fills description()'s
+    # fallback since there's no make/model: "White van", not bare "White".
+    created = next(e for e in events if e.message.startswith("New entity observed: White van at Loading Dock"))
     entity = tracker.get_entity(created.entity_id)
     assert entity is not None
     assert entity.visit_count == 1
+    assert entity.vehicle_type == "van"
 
 
 def test_gray_sedan_one_visit(normal_day_run: tuple[EntityTracker, list[Event]]) -> None:
     tracker, events = normal_day_run
-    created = next(e for e in events if e.message.startswith("New entity observed: Gray at Garage"))
+    created = next(e for e in events if e.message.startswith("New entity observed: Gray car at Garage"))
     entity = tracker.get_entity(created.entity_id)
     assert entity is not None
     assert entity.visit_count == 1
+    assert entity.vehicle_type == "car"
 
 
 def test_unknown_vehicle_is_its_own_standalone_entity(night_patrol_run: tuple[EntityTracker, list[Event]]) -> None:
     tracker, events = night_patrol_run
-    created = next(e for e in events if e.message.startswith("New entity observed: Vehicle at Main Gate"))
+    # no color/make/model/vehicle_type at all -> standalone episode
+    # ("new_episode", not "new_entity" -- Part 7), description() falls all
+    # the way back to "Unidentified vehicle".
+    created = next(e for e in events if e.message.startswith("New episode observed: Unidentified vehicle at Main Gate"))
     entity = tracker.get_entity(created.entity_id)
     assert entity is not None
     assert entity.standalone is True
     assert entity.visit_count == 1
+    assert created.context["event_type"] == "new_episode"
 
 
 def test_normal_day_produces_no_repeat_vehicle_alert(normal_day_run: tuple[EntityTracker, list[Event]]) -> None:
@@ -179,6 +188,71 @@ def test_unknown_vehicle_not_merged_across_a_gap() -> None:
     assert len(tracker._entities) == 2
     for entity in tracker._entities.values():
         assert entity.visit_count == 1
+
+
+# -- description() fallback (Part 7) ------------------------------------------
+
+
+def test_description_make_model_takes_priority() -> None:
+    e = TrackedEntity(entity_id=1, label="vehicle", color="blue", make="Ford", model="F150", vehicle_type="truck")
+    assert e.description() == "Blue Ford F150"
+
+
+def test_description_vehicle_type_fallback_when_no_make_model() -> None:
+    e = TrackedEntity(entity_id=1, label="vehicle", color="white", vehicle_type="van")
+    assert e.description() == "White van"
+
+
+def test_description_unidentified_vehicle_when_no_attributes_at_all() -> None:
+    e = TrackedEntity(entity_id=1, label="vehicle")
+    assert e.description() == "Unidentified vehicle"
+
+
+def test_description_person_ignores_vehicle_fields() -> None:
+    e = TrackedEntity(entity_id=1, label="person")
+    assert e.description() == "Person"
+
+
+# -- episode digest + per-zone counts survive eviction (Part 7) --------------
+
+
+def test_episode_digest_and_zone_counts_survive_eviction() -> None:
+    tracker = EntityTracker()  # default max_inactive_hours=2.0 -> 7200s
+    tracker.update(_frame(1, "00:01:00", "Main Gate"), [_person("Main Gate", "loitering")])
+    assert tracker._episode_zone_counts == {"Main Gate": 1}
+    assert len(tracker._episode_digest) == 0  # still live, not evicted yet
+
+    # 03:00:00 is > 2h past 00:01:00 -> the Main Gate episode gets evicted
+    # (and digested) as a side effect of this update() call
+    tracker.update(_frame(2, "03:00:00", "Restricted Zone"), [_person("Restricted Zone", "trespassing")])
+    assert tracker._episode_zone_counts == {"Main Gate": 1, "Restricted Zone": 1}
+    assert len(tracker._episode_digest) == 1
+    entry = tracker._episode_digest[0]
+    assert entry.description == "Person"
+    assert entry.zone == "Main Gate"
+    assert entry.start_ts == entry.end_ts == "00:01:00"
+    assert entry.activity == "loitering"
+
+    text = tracker.summary_text()
+    assert "Person loitering in Main Gate from 00:01:00 to 00:01:00" in text
+    assert "Main Gate: 1" in text and "Restricted Zone: 1" in text
+
+
+def test_summary_text_includes_all_five_night_patrol_episodes(
+    night_patrol_run: tuple[EntityTracker, list[Event]],
+) -> None:
+    """Requirement (b): a question like "any suspicious activity at night?"
+    must be answerable from summary_text() alone -- including episodes long
+    evicted from live memory by the end of a ~24h run (see the episode
+    digest above)."""
+    tracker, _ = night_patrol_run
+    text = tracker.summary_text()
+    assert "00:01:00" in text and "00:04:00" in text  # midnight Main Gate loiterer
+    assert "02:00:00" in text  # Main Gate walker
+    assert "03:00:00" in text  # Restricted Zone trespasser
+    assert "12:10:00" in text and "12:13:00" in text  # daytime Main Gate loiterer
+    assert "23:10:00" in text  # unfamiliar vehicle idling
+    assert "Unidentified vehicle" in text
 
 
 # -- bounded memory: day-wrap, eviction ---------------------------------------
@@ -265,8 +339,28 @@ def test_snapshot_restore_round_trip_resumes_vehicle_and_preserves_episode_data(
     # documented limitation: a restored standalone episode cannot be
     # resumed -- a later sighting of the same (label, zone) starts a new entity
     new_events = restored.update(_frame(6, "23:05:00", "Main Gate"), [_person("Main Gate")])
-    assert len(new_events) == 1 and new_events[0].context["event_type"] == "new_entity"
+    assert len(new_events) == 1 and new_events[0].context["event_type"] == "new_episode"
     assert new_events[0].entity_id != episode_id
+
+
+def test_episode_digest_and_zone_counts_survive_snapshot_restore() -> None:
+    tracker = EntityTracker()
+    tracker.update(_frame(1, "00:01:00", "Main Gate"), [_person("Main Gate", "loitering")])
+    tracker.update(_frame(2, "03:00:00", "Restricted Zone"), [_person("Restricted Zone", "trespassing")])
+    assert len(tracker._episode_digest) == 1  # Main Gate episode evicted by the 03:00 update
+
+    index = FrameIndex()
+    tracker.snapshot_to(index)
+    restored = EntityTracker.restore_from(index)
+
+    assert len(restored._episode_digest) == 1
+    assert restored._episode_digest[0].description == "Person"
+    assert restored._episode_digest[0].zone == "Main Gate"
+    assert restored._episode_digest[0].activity == "loitering"
+    assert restored._episode_zone_counts == {"Main Gate": 1, "Restricted Zone": 1}
+    # dsa summary's whole point: the evicted episode is still mentioned,
+    # including what it was doing
+    assert "Person loitering in Main Gate from 00:01:00 to 00:01:00" in restored.summary_text()
 
 
 def test_summary_text_includes_vehicles_episodes_and_alerts() -> None:

@@ -9,11 +9,14 @@ see INDEXING_NOTES.md.
 """
 from __future__ import annotations
 
+import json
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
 from types import TracebackType
+from typing import Iterator
 
-from dsa.models import Detection, Frame, Telemetry
+from dsa.models import Alert, Detection, Event, Frame, Telemetry
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS frames (
@@ -58,6 +61,7 @@ CREATE TABLE IF NOT EXISTS entities (
     color            TEXT,
     make             TEXT,
     model            TEXT,
+    vehicle_type     TEXT,            -- Part 7: display fallback (e.g. "white van") when make/model are unknown
     first_seen       TEXT NOT NULL,
     last_seen        TEXT NOT NULL,
     occurrence_count INTEGER NOT NULL DEFAULT 0,
@@ -70,6 +74,25 @@ CREATE TABLE IF NOT EXISTS entity_visits (
     entity_id  INTEGER NOT NULL REFERENCES entities(id),
     start_ts   TEXT NOT NULL,
     end_ts     TEXT
+);
+
+-- Part 7: EntityTracker's bounded episode digest + per-zone episode
+-- counts (see docs/ARCHITECTURE.md's Context Memory section), snapshotted
+-- alongside entities/entity_visits so `EntityTracker.restore_from()` --
+-- the only way `dsa summary` sees Context Memory state -- doesn't lose
+-- episodes already evicted from live memory by the time of the snapshot.
+CREATE TABLE IF NOT EXISTS episode_digest (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    description TEXT NOT NULL,
+    zone        TEXT NOT NULL,
+    start_ts    TEXT NOT NULL,
+    end_ts      TEXT NOT NULL,
+    activity    TEXT
+);
+
+CREATE TABLE IF NOT EXISTS episode_zone_counts (
+    zone   TEXT PRIMARY KEY,
+    count  INTEGER NOT NULL
 );
 
 -- Context Memory's bounded recent-alerts buffer (EntityTracker.
@@ -87,6 +110,42 @@ CREATE TABLE IF NOT EXISTS recent_alerts (
     frame_id   INTEGER NOT NULL,
     entity_id  INTEGER REFERENCES entities(id)
 );
+
+-- Part 7: durable, append-only logs -- unlike recent_alerts above (a
+-- bounded, full-replaced Context Memory buffer), these grow with the run
+-- and are never replaced, only appended to (Pipeline.frames()).
+--
+-- entity_id is NOT a foreign key to entities(id) here (unlike
+-- recent_alerts.entity_id above): entities is a periodic, full-replace
+-- Context Memory snapshot (EntityTracker.snapshot_to, every
+-- snapshot_every frames), while events/alerts are appended every chunk --
+-- an entity_id can legitimately be referenced here well before the next
+-- snapshot ever writes that entity's row, so a real FK would spuriously
+-- fail. It's still the same TrackedEntity.entity_id value, just not
+-- enforced by SQLite.
+CREATE TABLE IF NOT EXISTS events (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp  TEXT NOT NULL,
+    entity_id  INTEGER,
+    frame_id   INTEGER REFERENCES frames(id),
+    message    TEXT NOT NULL,
+    context    TEXT             -- JSON-serialized dict[str, str], or NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_timestamp ON events(timestamp);
+
+-- Column is "rule_triggered" (matching the schema docs/ARCHITECTURE.md
+-- documented back in Part 1) even though the Alert model's field is
+-- named `rule` -- mapped between the two in _insert_alerts/_row_to_alert.
+CREATE TABLE IF NOT EXISTS alerts (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp      TEXT NOT NULL,
+    frame_id       INTEGER NOT NULL REFERENCES frames(id),
+    entity_id      INTEGER,
+    rule_triggered TEXT NOT NULL,
+    severity       TEXT NOT NULL,
+    message        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_alerts_timestamp ON alerts(timestamp);
 """
 
 # Detection attribute keys stored as their own detections columns.
@@ -113,6 +172,21 @@ def _build_fts_content(frame: Frame, detections: list[Detection]) -> str:
         if detection.zone:
             parts.append(detection.zone)
     return " ".join(parts)
+
+
+def _resolve_label_clause(label: str) -> tuple[str, list[object]]:
+    """Resolve a `query_by_object(label=...)` term against detections.label,
+    vehicle_type, make, AND model (case-insensitive) in one place, so
+    "truck" matches a detection whose literal `label` column is "vehicle"
+    but whose Analyzer-derived `vehicle_type` is "truck" (or whose `make`/
+    `model` is literally "truck") -- not just an exact `label` column
+    match. Parameterized; never string-formatted into SQL.
+    """
+    clause = (
+        "(LOWER(detections.label) = LOWER(?) OR LOWER(detections.vehicle_type) = LOWER(?) "
+        "OR LOWER(detections.make) = LOWER(?) OR LOWER(detections.model) = LOWER(?))"
+    )
+    return clause, [label, label, label, label]
 
 
 def _escape_fts5_query(query: str) -> str:
@@ -169,6 +243,61 @@ class FrameIndex:
                     self._insert_frame(frame, detections)
         except sqlite3.Error as exc:
             raise FrameIndexError(str(exc)) from exc
+
+    def add_events_batch(self, events: list[Event]) -> None:
+        """Append several Events to the durable `events` table, in one
+        transaction (all-or-nothing, same pattern as `add_frames_batch`)."""
+        try:
+            with self._conn:
+                self._insert_events(events)
+        except sqlite3.Error as exc:
+            raise FrameIndexError(str(exc)) from exc
+
+    def add_alerts_batch(self, alerts: list[Alert]) -> None:
+        """Append several Alerts to the durable `alerts` table, in one
+        transaction (all-or-nothing, same pattern as `add_frames_batch`)."""
+        try:
+            with self._conn:
+                self._insert_alerts(alerts)
+        except sqlite3.Error as exc:
+            raise FrameIndexError(str(exc)) from exc
+
+    @contextmanager
+    def transaction(self) -> Iterator["_FrameIndexBatch"]:
+        """Insert frames/events/alerts for one chunk atomically: everything
+        written via the yielded handle commits together in a single
+        `COMMIT`, or none of it does (any `sqlite3.Error` rolls the whole
+        chunk back and is re-raised as `FrameIndexError`).
+
+        This exists because Pipeline flushes all three tables per chunk —
+        if that happened as three separate transactions (one per table), a
+        failure partway through could commit frames without their events/
+        alerts. With this, `max_frame_id()` is always a safe resume
+        watermark: a frame only appears at all once its whole chunk (and
+        that chunk's events/alerts) has committed.
+        """
+        try:
+            with self._conn:
+                yield _FrameIndexBatch(self)
+        except sqlite3.Error as exc:
+            raise FrameIndexError(str(exc)) from exc
+
+    def _insert_events(self, events: list[Event]) -> None:
+        for event in events:
+            context_json = json.dumps(event.context) if event.context is not None else None
+            self._conn.execute(
+                "INSERT INTO events (timestamp, entity_id, frame_id, message, context) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (event.timestamp, event.entity_id, event.frame_id, event.message, context_json),
+            )
+
+    def _insert_alerts(self, alerts: list[Alert]) -> None:
+        for alert in alerts:
+            self._conn.execute(
+                "INSERT INTO alerts (timestamp, frame_id, entity_id, rule_triggered, severity, message) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (alert.timestamp, alert.frame_id, alert.entity_id, alert.rule, alert.severity, alert.message),
+            )
 
     def _insert_frame(self, frame: Frame, detections: list[Detection]) -> None:
         t = frame.telemetry
@@ -234,11 +363,21 @@ class FrameIndex:
         end: str | None = None,
     ) -> list[Frame]:
         """Frames with at least one detection matching all given filters
-        (all optional, AND-combined), optionally within [start, end]."""
+        (all optional, AND-combined), optionally within [start, end].
+
+        `label` is resolved semantically (see `_resolve_label_clause`):
+        it matches the literal `label` column, `vehicle_type`, `make`, OR
+        `model` -- so `label="truck"` finds a vehicle detection whose
+        `vehicle_type` is "truck" even though its `label` column is
+        "vehicle". The other filters remain plain equality.
+        """
         clauses: list[str] = []
         params: list[object] = []
+        if label is not None:
+            clause, label_params = _resolve_label_clause(label)
+            clauses.append(clause)
+            params.extend(label_params)
         for column, value in (
-            ("label", label),
             ("color", color),
             ("make", make),
             ("model", model),
@@ -267,9 +406,14 @@ class FrameIndex:
 
     def search_text(self, query: str) -> list[Frame]:
         """Full-text search over each frame's description + detection
-        fields (see `_build_fts_content`), ranked by bm25. See
-        `_escape_fts5_query` and INDEXING_NOTES.md for how special
-        characters in `query` are handled safely.
+        fields (see `_build_fts_content`). Results are ordered
+        chronologically (`frames.timestamp`), the same as every other
+        query method here, not by FTS5's bm25 relevance ranking -- this
+        project's queries are "which frames mention X," not "which frame
+        is the single best match," so a consistent time order across
+        `query_by_time`/`query_by_object`/`search_text` matters more than
+        relevance ranking. See `_escape_fts5_query` and INDEXING_NOTES.md
+        for how special characters in `query` are handled safely.
         """
         escaped = _escape_fts5_query(query)
         if not escaped:
@@ -278,7 +422,7 @@ class FrameIndex:
             "SELECT frames.* FROM frames_fts "
             "JOIN frames ON frames.id = frames_fts.rowid "
             "WHERE frames_fts MATCH ? "
-            "ORDER BY bm25(frames_fts)",
+            "ORDER BY frames.timestamp",
             (escaped,),
         ).fetchall()
         return [self._row_to_frame(row) for row in rows]
@@ -286,6 +430,60 @@ class FrameIndex:
     def count_by_label(self) -> dict[str, int]:
         rows = self._conn.execute("SELECT label, COUNT(*) AS n FROM detections GROUP BY label").fetchall()
         return {row["label"]: row["n"] for row in rows}
+
+    def max_frame_id(self) -> int | None:
+        """Highest frame id currently persisted, or `None` if empty. Safe to
+        use as a Pipeline resume watermark exactly because `transaction()`
+        commits a chunk's frames/events/alerts together (see its docstring).
+        """
+        row = self._conn.execute("SELECT MAX(id) AS m FROM frames").fetchone()
+        return row["m"] if row is not None and row["m"] is not None else None
+
+    def get_events(
+        self,
+        start: str | None = None,
+        end: str | None = None,
+        entity_id: int | None = None,
+    ) -> list[Event]:
+        """Durable `events` rows matching the given optional filters (all
+        AND-combined), ordered by insertion (`id`)."""
+        clauses: list[str] = []
+        params: list[object] = []
+        if start is not None:
+            clauses.append("timestamp >= ?")
+            params.append(start)
+        if end is not None:
+            clauses.append("timestamp <= ?")
+            params.append(end)
+        if entity_id is not None:
+            clauses.append("entity_id = ?")
+            params.append(entity_id)
+        where = " AND ".join(clauses) if clauses else "1=1"
+        rows = self._conn.execute(f"SELECT * FROM events WHERE {where} ORDER BY id", params).fetchall()
+        return [self._row_to_event(row) for row in rows]
+
+    def get_alerts(
+        self,
+        severity: str | None = None,
+        start: str | None = None,
+        end: str | None = None,
+    ) -> list[Alert]:
+        """Durable `alerts` rows matching the given optional filters (all
+        AND-combined), ordered by insertion (`id`)."""
+        clauses: list[str] = []
+        params: list[object] = []
+        if severity is not None:
+            clauses.append("severity = ?")
+            params.append(severity)
+        if start is not None:
+            clauses.append("timestamp >= ?")
+            params.append(start)
+        if end is not None:
+            clauses.append("timestamp <= ?")
+            params.append(end)
+        where = " AND ".join(clauses) if clauses else "1=1"
+        rows = self._conn.execute(f"SELECT * FROM alerts WHERE {where} ORDER BY id", params).fetchall()
+        return [self._row_to_alert(row) for row in rows]
 
     # -- entities/entity_visits snapshot (Context Memory, Part 6) ---------
 
@@ -307,15 +505,16 @@ class FrameIndex:
                 for e in entities:
                     self._conn.execute(
                         "INSERT INTO entities "
-                        "(id, label, color, make, model, first_seen, last_seen, "
+                        "(id, label, color, make, model, vehicle_type, first_seen, last_seen, "
                         "occurrence_count, zones_visited, last_activity) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (
                             e["id"],
                             e["label"],
                             e.get("color"),
                             e.get("make"),
                             e.get("model"),
+                            e.get("vehicle_type"),
                             e["first_seen"],
                             e["last_seen"],
                             e["occurrence_count"],
@@ -359,6 +558,33 @@ class FrameIndex:
         rows = self._conn.execute("SELECT * FROM recent_alerts ORDER BY id").fetchall()
         return [dict(row) for row in rows]
 
+    def save_episode_digest_snapshot(self, entries: list[dict[str, object]], zone_counts: dict[str, int]) -> None:
+        """Replace `episode_digest`/`episode_zone_counts` with the given
+        snapshot (full-replace, one transaction) -- see
+        EntityTracker.snapshot_to."""
+        try:
+            with self._conn:
+                self._conn.execute("DELETE FROM episode_digest")
+                for e in entries:
+                    self._conn.execute(
+                        "INSERT INTO episode_digest (id, description, zone, start_ts, end_ts, activity) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (e["id"], e["description"], e["zone"], e["start_ts"], e["end_ts"], e.get("activity")),
+                    )
+                self._conn.execute("DELETE FROM episode_zone_counts")
+                for zone, count in zone_counts.items():
+                    self._conn.execute(
+                        "INSERT INTO episode_zone_counts (zone, count) VALUES (?, ?)", (zone, count)
+                    )
+        except sqlite3.Error as exc:
+            raise FrameIndexError(str(exc)) from exc
+
+    def load_episode_digest_snapshot(self) -> tuple[list[dict[str, object]], dict[str, int]]:
+        """Read back the `episode_digest`/`episode_zone_counts` snapshot."""
+        entries = [dict(row) for row in self._conn.execute("SELECT * FROM episode_digest ORDER BY id").fetchall()]
+        counts = {row["zone"]: row["count"] for row in self._conn.execute("SELECT * FROM episode_zone_counts").fetchall()}
+        return entries, counts
+
     # -- row <-> model conversion --------------------------------------------
 
     @staticmethod
@@ -386,3 +612,43 @@ class FrameIndex:
             if value is not None:
                 attributes[column] = value
         return Detection(label=row["label"], attributes=attributes, zone=row["zone"])
+
+    @staticmethod
+    def _row_to_event(row: sqlite3.Row) -> Event:
+        context = json.loads(row["context"]) if row["context"] is not None else None
+        return Event(
+            timestamp=row["timestamp"],
+            frame_id=row["frame_id"],
+            message=row["message"],
+            entity_id=row["entity_id"],
+            context=context,
+        )
+
+    @staticmethod
+    def _row_to_alert(row: sqlite3.Row) -> Alert:
+        return Alert(
+            timestamp=row["timestamp"],
+            severity=row["severity"],
+            rule=row["rule_triggered"],
+            message=row["message"],
+            frame_id=row["frame_id"],
+            entity_id=row["entity_id"],
+        )
+
+
+class _FrameIndexBatch:
+    """Handle yielded by `FrameIndex.transaction()`. Inserts without its
+    own commit, so several calls share the one outer transaction."""
+
+    def __init__(self, index: FrameIndex) -> None:
+        self._index = index
+
+    def add_frames(self, items: list[tuple[Frame, list[Detection]]]) -> None:
+        for frame, detections in items:
+            self._index._insert_frame(frame, detections)
+
+    def add_events(self, events: list[Event]) -> None:
+        self._index._insert_events(events)
+
+    def add_alerts(self, alerts: list[Alert]) -> None:
+        self._index._insert_alerts(alerts)

@@ -9,7 +9,7 @@ import pytest
 
 from dsa.analyzer import RuleBasedAnalyzer
 from dsa.index import FrameIndex, FrameIndexError
-from dsa.models import Detection, Frame, Telemetry
+from dsa.models import Alert, Detection, Event, Frame, Telemetry
 from dsa.simulator import Simulator
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -74,6 +74,22 @@ def test_query_by_object_combined_filters() -> None:
     )
     result = idx.query_by_object(label="person", start="00:00:00", end="00:10:00")
     assert [f.frame_id for f in result] == [1]
+
+
+def test_query_by_object_label_resolves_semantically() -> None:
+    idx = _index_scenario(NIGHT_PATROL)
+
+    truck_frames = idx.query_by_object(label="truck")
+    assert [f.frame_id for f in truck_frames] == [30, 31, 32, 46]
+
+    van_frames = idx.query_by_object(label="van")
+    assert [f.timestamp for f in van_frames] == ["12:45:00"]
+
+    person_frames = idx.query_by_object(label="person")
+    assert len(person_frames) >= 1
+    assert all(d.label == "person" for f in person_frames for d in idx.get_detections(f.frame_id) if d.label == "person")
+
+    assert idx.query_by_object(label="bicycle") == []
 
 
 def test_duplicate_frame_id_batch_is_atomic() -> None:
@@ -152,6 +168,16 @@ def test_query_by_object_vehicle_type_truck_returns_exactly_f150_frames() -> Non
     idx = _index_scenario(NIGHT_PATROL)
     result = idx.query_by_object(vehicle_type="truck")
     assert {f.timestamp for f in result} == F150_TIMESTAMPS
+
+
+def test_search_text_results_are_chronological_not_bm25_ranked() -> None:
+    """search_text used to order by bm25() relevance, which could return
+    e.g. frames 30, 31, 46, 32 instead of 30, 31, 32, 46 -- confusing for a
+    CLI result read top to bottom. All query methods now agree on order.
+    """
+    idx = _index_scenario(NIGHT_PATROL)
+    result = idx.search_text("truck")
+    assert [f.frame_id for f in result] == [30, 31, 32, 46]
 
 
 def test_full_night_patrol_integration_counts() -> None:
@@ -256,6 +282,167 @@ def test_alerts_snapshot_replaces_not_appends() -> None:
 def test_empty_alerts_snapshot_round_trip() -> None:
     idx = FrameIndex()
     assert idx.load_alerts_snapshot() == []
+
+
+# -- entities snapshot vehicle_type (Part 7) ---------------------------------
+
+
+def test_entities_snapshot_includes_vehicle_type() -> None:
+    idx = FrameIndex()
+    entities = [
+        {
+            "id": 1,
+            "label": "vehicle",
+            "color": "white",
+            "make": None,
+            "model": None,
+            "vehicle_type": "van",
+            "first_seen": "12:45:00",
+            "last_seen": "12:45:00",
+            "occurrence_count": 1,
+            "zones_visited": "Loading Dock",
+            "last_activity": "delivering",
+        }
+    ]
+    idx.save_entities_snapshot(entities, [])
+    loaded, _ = idx.load_entities_snapshot()
+    assert loaded[0]["vehicle_type"] == "van"
+
+
+# -- episode digest / zone counts snapshot (Part 7) -------------------------
+
+
+def test_episode_digest_snapshot_round_trip() -> None:
+    idx = FrameIndex()
+    entries = [
+        {
+            "id": 1,
+            "description": "Person",
+            "zone": "Main Gate",
+            "start_ts": "00:01:00",
+            "end_ts": "00:04:00",
+            "activity": "loitering",
+        }
+    ]
+    idx.save_episode_digest_snapshot(entries, {"Main Gate": 2, "Restricted Zone": 1})
+    loaded_entries, loaded_counts = idx.load_episode_digest_snapshot()
+    assert loaded_entries[0]["description"] == "Person"
+    assert loaded_entries[0]["activity"] == "loitering"
+    assert loaded_counts == {"Main Gate": 2, "Restricted Zone": 1}
+
+
+def test_episode_digest_snapshot_replaces_not_appends() -> None:
+    idx = FrameIndex()
+    idx.save_episode_digest_snapshot(
+        [{"id": 1, "description": "Person", "zone": "A", "start_ts": "00:00:00", "end_ts": "00:00:00"}], {"A": 1}
+    )
+    idx.save_episode_digest_snapshot(
+        [{"id": 9, "description": "Unidentified vehicle", "zone": "B", "start_ts": "01:00:00", "end_ts": "01:00:00"}],
+        {"B": 1},
+    )
+    loaded_entries, loaded_counts = idx.load_episode_digest_snapshot()
+    assert [e["id"] for e in loaded_entries] == [9]
+    assert loaded_counts == {"B": 1}
+
+
+def test_empty_episode_digest_snapshot_round_trip() -> None:
+    idx = FrameIndex()
+    assert idx.load_episode_digest_snapshot() == ([], {})
+
+
+# -- durable events/alerts tables + atomic transaction() (Part 7) ------------
+
+
+def test_events_batch_round_trip_and_filters() -> None:
+    idx = FrameIndex()
+    idx.add_frame(_frame(1, "00:00:00"), [])
+    idx.add_frame(_frame(2, "00:05:00"), [])
+    events = [
+        Event(timestamp="00:00:00", frame_id=1, message="m1", entity_id=None, context=None),
+        Event(timestamp="00:05:00", frame_id=2, message="m2", entity_id=7, context={"event_type": "new_episode"}),
+    ]
+    idx.add_events_batch(events)
+
+    loaded = idx.get_events()
+    assert [e.message for e in loaded] == ["m1", "m2"]
+    assert loaded[0].context is None
+    assert loaded[1].context == {"event_type": "new_episode"}
+
+    assert [e.message for e in idx.get_events(entity_id=7)] == ["m2"]
+    assert [e.message for e in idx.get_events(start="00:03:00")] == ["m2"]
+    assert [e.message for e in idx.get_events(end="00:03:00")] == ["m1"]
+
+
+def test_alerts_batch_round_trip_and_severity_filter() -> None:
+    idx = FrameIndex()
+    idx.add_frame(_frame(1, "00:00:00"), [])
+    alerts = [
+        Alert(timestamp="00:00:00", severity="warning", rule="r1", message="m1", frame_id=1),
+        Alert(timestamp="00:01:00", severity="critical", rule="r2", message="m2", frame_id=1),
+    ]
+    idx.add_alerts_batch(alerts)
+
+    assert [a.rule for a in idx.get_alerts()] == ["r1", "r2"]
+    assert [a.rule for a in idx.get_alerts(severity="critical")] == ["r2"]
+    assert [a.rule for a in idx.get_alerts(start="00:01:00")] == ["r2"]
+
+
+def test_max_frame_id_empty_and_after_insert() -> None:
+    idx = FrameIndex()
+    assert idx.max_frame_id() is None
+    idx.add_frames_batch([(_frame(1, "00:00:00"), []), (_frame(2, "00:01:00"), [])])
+    assert idx.max_frame_id() == 2
+
+
+def test_transaction_commits_frames_events_alerts_together() -> None:
+    idx = FrameIndex()
+    frame = _frame(1, "00:00:00")
+    event = Event(timestamp="00:00:00", frame_id=1, message="m", entity_id=None, context=None)
+    alert = Alert(timestamp="00:00:00", severity="info", rule="r", message="m", frame_id=1)
+    with idx.transaction() as batch:
+        batch.add_frames([(frame, [])])
+        batch.add_events([event])
+        batch.add_alerts([alert])
+    assert idx.get_frame(1) is not None
+    assert len(idx.get_events()) == 1
+    assert len(idx.get_alerts()) == 1
+
+
+def test_transaction_rolls_back_everything_on_mid_chunk_failure_and_retry_is_clean() -> None:
+    """A real mid-chunk failure (not mocked): the alert's frame_id refers to
+    a frame that doesn't exist yet (not in this chunk, not already
+    persisted), so the alerts INSERT trips the foreign-key check *after*
+    the frame/event INSERTs in the same transaction already ran. Proves
+    (a) the whole chunk -- including the frame/event statements that ran
+    fine -- rolls back together, and (b) retrying the identical chunk
+    (minus the bad alert) afterward neither loses nor duplicates data.
+    """
+    idx = FrameIndex()
+    frame = _frame(1, "00:00:00")
+    event = Event(timestamp="00:00:00", frame_id=1, message="m", entity_id=None, context=None)
+    bad_alert = Alert(timestamp="00:00:00", severity="info", rule="r", message="m", frame_id=999)
+
+    with pytest.raises(FrameIndexError):
+        with idx.transaction() as batch:
+            batch.add_frames([(frame, [])])
+            batch.add_events([event])
+            batch.add_alerts([bad_alert])
+
+    assert idx.get_frame(1) is None
+    assert idx.get_events() == []
+    assert idx.get_alerts() == []
+    assert idx.max_frame_id() is None
+
+    good_alert = Alert(timestamp="00:00:00", severity="info", rule="r", message="m", frame_id=1)
+    with idx.transaction() as batch:
+        batch.add_frames([(frame, [])])
+        batch.add_events([event])
+        batch.add_alerts([good_alert])
+
+    assert idx.get_frame(1) is not None
+    assert len(idx.get_events()) == 1
+    assert len(idx.get_alerts()) == 1
+    assert idx.max_frame_id() == 1
 
 
 # -- 10k-frame timing ---------------------------------------------------------

@@ -736,3 +736,402 @@ Review / customize:
   part wants that, it would need those rules to consult Context Memory
   too (they currently only see raw `(frame, detections)`), which is a
   bigger change than this request asked for.
+
+---
+
+## Part 7 — Pipeline integration and CLI (2026-11-26)
+
+What was generated:
+- `src/dsa/pipeline.py`: `Pipeline` — Simulator → Analyzer → EntityTracker
+  → AlertEngine → FrameIndex, generator-based (`Pipeline.frames()` yields
+  one `PipelineTickResult` per frame; `Simulator.frames()` is never
+  materialized into a list). Buffers frames/events/alerts and flushes them
+  to `FrameIndex` atomically every `batch_size` frames (`batch_size=50`
+  default), snapshots Context Memory every `snapshot_every` frames
+  (default 100) and once more at the end. Feeds **every** alert (not just
+  Rule 5 — the gap Part 6 flagged) into `EntityTracker.record_alerts()`.
+  Writes `logs/events.log` (gitignored) incrementally as frames are
+  processed: a "spotted" line per Context Memory `Event` (never per frame)
+  and an `ALERT [...] (raised ...)` line per `Alert` — exact format/verb
+  rules below. `resume=True` restores `EntityTracker.restore_from(index)`
+  and skips any frame at or below a watermark (explicit
+  `resume_after_frame_id`, or auto-detected via the new
+  `FrameIndex.max_frame_id()`).
+- `src/dsa/cli.py`: `dsa run/query/alerts/summary`, `argparse` + `rich`
+  (no new dependency — `rich` was already a dependency, used the same way
+  `scripts/demo_*.py` already use it). `dsa run` refuses an existing
+  `--db` unless `--overwrite` (which deletes the file, and any `-wal`/
+  `-shm` sidecars, first). `dsa query` adds `--activity`/`--make`/
+  `--model` to the object filters already in `FrameIndex.query_by_object`
+  and shows the *matched detections* (via `get_detections`), not just the
+  matching frames. `pyproject.toml` gained `[project.scripts] dsa =
+  "dsa.cli:main"`.
+- `src/dsa/index/frame_index.py`: `events`/`alerts` tables actually
+  implemented (Part 1 only ever documented their shape) —
+  `add_events_batch`/`add_alerts_batch`/`get_events`/`get_alerts`, plus
+  `max_frame_id()`. New `transaction()` context manager: lets a caller
+  commit several inserts (a chunk's frames + events + alerts) as one
+  SQLite transaction instead of three independent ones — see the design
+  decision below. `entities.vehicle_type` column added (threads through
+  `save_entities_snapshot`/`load_entities_snapshot`). New
+  `episode_digest`/`episode_zone_counts` tables +
+  `save_episode_digest_snapshot`/`load_episode_digest_snapshot` (see
+  Context Memory below).
+- `src/dsa/memory/context.py`: standalone episodes now emit event type
+  `"new_episode"`, not `"new_entity"` (reserved for an actual new vehicle
+  *identity*). `TrackedEntity.vehicle_type` + a `description()` fallback
+  chain: make/model → color+vehicle_type ("White van") →
+  "Unidentified vehicle" → "Person". New bounded **episode digest**
+  (`deque[EpisodeDigestEntry]`, `episode_digest_window` in
+  `config/memory.yaml`) recording `{description, zone, start_ts, end_ts}`
+  at the moment a standalone episode is evicted, plus an unbounded
+  `zone -> count` tally incremented per new episode. Both round-trip
+  through `snapshot_to`/`restore_from` — required specifically because
+  `dsa summary` only ever sees Context Memory via `restore_from()`.
+  `summary_text()` gained "Episode digest" + "Episode counts by zone"
+  sections, and its existing live-episode line now uses `description()`
+  instead of raw `entity.label` (a pre-existing Part 6 inconsistency this
+  surfaced and fixed).
+- `config/memory.yaml`: new `episode_digest_window: 100`.
+- `docs/ARCHITECTURE.md`: Pipeline + CLI components, the atomic-
+  transaction/resume design, the event-log format/verb rules, the
+  `new_episode`/`description()`/episode-digest changes, "every alert
+  recorded" note, and the `events`/`alerts`/`episode_digest`/
+  `episode_zone_counts` schema additions.
+- `README.md`: CLI usage + `--speed` semantics (simulated seconds per
+  real second).
+
+**Design decisions made in this part:**
+- **Fresh-DB enforcement lives in the CLI, not `FrameIndex`.** `dsa run`
+  refuses an existing `--db` path (clear error) unless `--overwrite` is
+  passed; `FrameIndex` itself is unchanged (`CREATE TABLE IF NOT EXISTS`).
+- **`events.entity_id`/`alerts.entity_id` are not foreign keys**, unlike
+  `recent_alerts.entity_id`. This was a real bug caught by the first
+  pytest run, not a design foresight: `entities` is a periodic, full-
+  replace snapshot, while events/alerts are appended every chunk, so
+  `PRAGMA foreign_keys = ON` spuriously rejected an `entity_id` referencing
+  an entity not yet snapshotted. Dropping the FK (keeping the column) was
+  the correct fix given the periodic-snapshot design, not a workaround.
+- **One atomic transaction per chunk** (`FrameIndex.transaction()`), not
+  three independent ones (frames, then events, then alerts) — per your
+  review request. This makes `max_frame_id()` a safe resume watermark: a
+  frame can never be persisted without its own events/alerts. Verified
+  with a real (non-mocked) mid-chunk failure test: an alert whose
+  `frame_id` doesn't exist yet trips the `frames` FK *after* the frame/
+  event inserts in the same transaction already ran, proving the whole
+  chunk — including the parts that "succeeded" — rolls back together; a
+  resume afterward reprocesses exactly the missing frames with no gaps or
+  duplicates (`test_resume_after_mid_chunk_failure_no_loss_or_duplication`,
+  `test_transaction_rolls_back_everything_on_mid_chunk_failure_and_retry_is_clean`).
+  The event log is explicitly *not* covered by this guarantee (documented
+  in `ARCHITECTURE.md`) — it's written per-frame before a chunk's flush,
+  so a failed-then-resumed chunk's frames get re-logged; accepted since the
+  log is for a human tailing a live run, not a queryable record.
+- **One spotted line per visit, not per entity-creating-event.** A
+  persistent vehicle's first-ever visit emits both `new_entity` and
+  `new_visit` in the same tick; the log writer skips the `new_entity` line
+  and writes only the `new_visit` one ("... spotted ..."), per your review
+  request. Both events still persist separately to the durable `events`
+  table (10 rows for `night_patrol.json`, vs. 8 spotted lines in the log).
+- **Spotted-line verb**: "spotted" specifically for a first-ever visit
+  (`new_entity`+`new_visit` merged, or a brand-new `new_episode`'s
+  activity when none is known); otherwise the triggering detection's
+  *activity* (e.g. "Blue Ford F150 **entering** at Garage, 16:30:00." for
+  the F150's *return* visit, vs. "**spotted**" for its first one;
+  "Person **loitering** at Main Gate, 00:01:00." for a fresh episode).
+- **Resume doesn't restore `AlertEngine` state.** Only Context Memory is
+  snapshotted/restored; a rule's cooldown/streak/hysteresis state is not.
+  `test_pipeline_resume_matches_unbroken_run` deliberately resumes at a
+  boundary (frame 37, 12:30:00) clear of any in-progress loitering streak
+  or cooldown so the comparison is exact — documented as a real limitation
+  in `ARCHITECTURE.md`, not glossed over.
+
+Real pytest output (`.venv`, `-v -s`, full suite):
+```
+collected 177 items
+... 176 passed, 1 skipped ...
+
+--- SCENARIO ACCURACY (night_patrol.json + normal_day.json) ---
+TP=19 FP=0 FN=0
+precision=1.000 recall=1.000
+--- HELD-OUT ACCURACY (tests/data/heldout_descriptions.json) ---
+TP=18 FP=0 FN=0
+precision=1.000 recall=1.000
+--- 10k STANDALONE-ENTITY TIMING ---
+10,000 updates, each a brand-new standalone entity: 8.2248s
+final entity_count(): 500
+--- 10k-FRAME TIMING ---
+insert 10000 frames (1 transaction): 0.0432s
+query_by_time (full range):          0.0491s
+query_by_object(vehicle_type='truck'): 0.0297s
+search_text('truck'):                0.0044s
+
+176 passed, 1 skipped in 9.90s
+```
+The 1 skip is `test_dsa_console_script_runs_end_to_end` — `shutil.which("dsa")`
+found nothing because this shell's PATH doesn't include `.venv/Scripts`
+(the venv isn't "activated" in this tool's shell); confirmed separately
+that `.venv/Scripts/dsa.exe run ...` works correctly, and the module-level
+equivalent (`python -m dsa.cli run ...`, `test_cli_module_runs_via_python_dash_m`)
+passes. After `pip install -e .` (re-registers the entry point), re-running
+the full suite: `180 passed, 1 skipped` — still just that one PATH-related
+skip, not a regression.
+
+27 of the 180 passing tests are new in `tests/test_pipeline.py`; 17 are new
+in `tests/test_cli.py`; the rest are new/updated assertions across
+`tests/test_frame_index.py` (events/alerts/transaction/episode-digest
+tables) and `tests/test_context_memory.py` (`new_episode` rename,
+`description()` fallback, episode digest) — the remaining ~130 are the
+unchanged Part 2–6 suite, confirming no regression.
+
+Real CLI output (`dsa run data/scenarios/night_patrol.json --db out/run.db`,
+fresh `logs/events.log`):
+```
+Run complete: 62 frames, 10 events, 6 alerts
+ Alerts by severity
++------------------+
+| Severity | Count |
+|----------+-------|
+| critical |     2 |
+| warning  |     3 |
+| info     |     1 |
++------------------+
+```
+`logs/events.log` (14 lines — 8 spotted, 6 alert):
+```
+Person loitering at Main Gate, 00:01:00.
+ALERT [WARNING] Person loitering at Main Gate since 00:01:00 (raised 00:02:00)
+Person walking at Main Gate, 02:00:00.
+Person trespassing at Restricted Zone, 03:00:00.
+ALERT [CRITICAL] Person in restricted zone: Restricted Zone (raised 03:00:00)
+Blue Ford F150 spotted at Garage, 12:00:00.
+Person loitering at Main Gate, 12:10:00.
+White van spotted at Loading Dock, 12:45:00.
+Blue Ford F150 entering at Garage, 16:30:00.
+ALERT [INFO] Blue Ford F150 entered Garage (visit 2 today) (raised 16:30:00)
+ALERT [WARNING] Drone battery warning: 18.0% at Front Yard (raised 18:30:00)
+ALERT [CRITICAL] Drone battery critical: 8.0% at East Perimeter (raised 22:00:00)
+Unidentified vehicle idling at Main Gate, 23:10:00.
+ALERT [WARNING] Unidentified vehicle detected at Main Gate after hours (raised 23:10:00)
+```
+`dsa query --db out/run.db --vehicle-type truck` → the F150's 4 frames
+(12:00/12:01/12:02/16:30), each with its matched detection's attributes.
+`dsa query --db out/run.db --from 00:00:00 --to 01:00:00` → the 4 midnight
+loitering frames. `dsa query --db out/run.db --activity loitering` → those
+4 plus the 3 daytime-loiterer frames (12:10/12:11/12:12 — 12:13 is
+"walking", correctly excluded). `dsa alerts --db out/run.db` → all 6
+alerts. `dsa summary --db out/run.db`:
+```
+Context Memory summary:
+Tracked vehicles:
+  - Blue Ford F150 (id 4): 2 visit(s), zones=[Garage], first_seen=12:00:00, last_seen=16:30:00
+  - White van (id 6): 1 visit(s), zones=[Loading Dock], first_seen=12:45:00, last_seen=12:45:00
+Recent person/unidentified-vehicle episodes (1 shown):
+  - Unidentified vehicle in Main Gate from 23:10:00 to 23:10:00
+Episode digest, older episodes (4 shown):
+  - Person in Main Gate from 00:01:00 to 00:04:00
+  - Person in Main Gate from 02:00:00 to 02:00:00
+  - Person in Restricted Zone from 03:00:00 to 03:00:00
+  - Person in Main Gate from 12:10:00 to 12:13:00
+Episode counts by zone:
+  - Main Gate: 4
+  - Restricted Zone: 1
+Recent alerts:
+  - [WARNING] Person loitering at Main Gate since 00:01:00 (00:02:00)
+  - [CRITICAL] Person in restricted zone: Restricted Zone (03:00:00)
+  - [INFO] Blue Ford F150 entered Garage (visit 2 today) (16:30:00)
+  - [WARNING] Drone battery warning: 18.0% at Front Yard (18:30:00)
+  - [CRITICAL] Drone battery critical: 8.0% at East Perimeter (22:00:00)
+  - [WARNING] Unidentified vehicle detected at Main Gate after hours (23:10:00)
+```
+This is the concrete proof for requirement (b): all 5 expected episodes
+(00:01 loiterer, 02:00 walker, 03:00 trespasser, 12:10 loiterer, 23:10
+vehicle) are present even though 4 of them were long evicted from live
+memory by the time this summary was generated — 3 via the episode digest,
+which only works because it's persisted through `restore_from()` (a gap
+caught and fixed mid-part: without that persistence, `dsa summary`
+specifically — as opposed to the in-process `EntityTracker` the unit tests
+exercise — would show an empty digest, since it only ever reads a restored
+tracker).
+
+Review / customize:
+- `batch_size=50`/`snapshot_every=100` are proposals sized for this
+  scenario's scale, not derived from any real throughput requirement —
+  worth a deliberate second look before a real deployment.
+- The event log's lack of a transactional guarantee with the database
+  (see design decisions above) means a human watching `logs/events.log`
+  live during a run that later needs to resume will see some lines twice.
+  If that's unacceptable, the log writer would need to defer writing until
+  its chunk actually commits — not done here since it would make the log
+  no longer live-tailable during a real-time-paced run, which seemed like
+  the wrong tradeoff for a "human-readable, live" log specifically.
+- `dsa query` ANDs all given filters and otherwise behaves exactly like
+  `FrameIndex.query_by_object`/`search_text` (e.g. `--text` ignores the
+  other filters, consistent with those methods already not composing) —
+  no new query semantics were invented for the CLI.
+- `--overwrite` deletes `-wal`/`-shm` sidecars defensively even though
+  `FrameIndex` never enables WAL mode today (no sidecars currently exist)
+  — harmless now, future-proofs the flag if that ever changes.
+- The episode digest's `episode_digest_window: 100` default is a proposal,
+  not derived from any real deployment's episode volume.
+
+Assignment requirements/metrics satisfied (per `docs/ASSIGNMENT.md`):
+- Core Requirement 3 (Development/Prototype) — this part is what actually
+  makes the system runnable end-to-end as a single command, closing the
+  gap between "the components exist and are tested" and "a user can run
+  this." The CLI is the first part with no code/test-reading required to
+  use the system.
+- Core Requirement 5 (QA & Testing) — exact-expectation end-to-end tests
+  (log content, persisted alert sequence) against real scenario data, a
+  streaming test proving generator-based processing, and a genuine
+  (non-mocked) failure-injection + resume test proving no data loss or
+  duplication, not just a happy-path demo.
+- Expected Output ("Indexed Frames: Queryable by time or object",
+  "real-time alerts," "Blue Ford F150 spotted at Garage, 12:00") — `dsa
+  query`/`dsa alerts`/the event log are the direct, user-facing
+  implementation of these lines, not just internal data structures.
+- Contributes to "Reasoning & Scalability" (the atomic-transaction/resume-
+  watermark design is argued and tested against a real failure, not
+  assumed) and "Correctness & Model Performance" (the exact alert
+  sequence/log-content assertions, and the summary-digest proof that
+  requirement (b) is actually satisfiable through the CLI, not just in a
+  unit test that never exercises `restore_from()`).
+
+### Addendum — 5 post-review fixes (2026-11-26)
+
+What was generated/fixed:
+1. **Log truncation.** `Pipeline` now opens `logs/events.log` in `"w"`
+   mode for a fresh (non-resume) run and `"a"` only when `resume=True` —
+   previously it always appended, so re-running the same scenario (e.g.
+   repeated `dsa run --overwrite` calls during manual testing) kept
+   accumulating every prior run's lines in the same default log file (210
+   lines = 15 runs' worth, caught in review). New test:
+   `test_fresh_run_truncates_log_not_appends` (two fresh runs to the same
+   log path, asserts exactly one run's lines).
+2. **`--label` resolves semantically.** New `_resolve_label_clause` in
+   `frame_index.py`, used by `query_by_object(label=...)`: matches
+   `label`, `vehicle_type`, `make`, OR `model` (case-insensitive, one
+   parameterized OR-clause) instead of only the literal `label` column —
+   `--label truck` previously returned nothing because no detection's
+   `label` column is ever literally `"truck"` (only `"vehicle"`/
+   `"person"`). New test:
+   `test_query_by_object_label_resolves_semantically` (truck → frames
+   30/31/32/46 exactly, van → the 12:45 frame, person still works,
+   `"bicycle"` → `[]`), plus `--label truck`/`--label van` CLI tests.
+3. **Chronological sort everywhere.** `search_text` ordered by
+   `bm25(frames_fts)` (FTS5 relevance), not time — for a multi-frame match
+   this could return e.g. 30, 31, 46, 32 instead of frame order. Changed
+   to `ORDER BY frames.timestamp`, matching `query_by_time`/
+   `query_by_object`. New test:
+   `test_search_text_results_are_chronological_not_bm25_ranked`.
+   `docs/INDEXING_NOTES.md` updated with a "Result order" note.
+4. **10 events vs. 8 logged lines, now explained in `ARCHITECTURE.md`**
+   (not just `AI_USAGE.md`): the Pipeline section now states explicitly
+   that a persistent vehicle's `new_entity` event is *always* skipped in
+   the log in favor of its paired `new_visit` line, and that this is
+   exactly the 2-event gap (F150's and the white van's first visits) —
+   `tests/test_pipeline.py` already asserted both the 10 and the 8.
+5. **Consistent vehicle wording + activity in the digest.** All vehicle
+   lines (first visit, return visit, or a standalone/unidentified-vehicle
+   episode) now read `"<description> spotted at <zone> (<activity>),
+   <time>."` — previously a return visit said "entering" instead of
+   "spotted," and a standalone vehicle episode said "idling" instead of
+   "spotted (idling)," an inconsistency flagged in review. Person lines
+   are unchanged (activity is still the verb). `EpisodeDigestEntry`
+   gained an `activity` field (the entity's `last_activity` at eviction
+   time), now shown in both `summary_text()`'s episode-digest *and* live-
+   episode sections (e.g. `"Person loitering in Main Gate from 00:01:00
+   to 00:04:00"`) for consistency between the two — persisted through
+   `episode_digest.activity` (new column) so it survives snapshot/
+   restore the same way the rest of the digest does.
+
+Real pytest output (`.venv`, `-v -s`, full suite):
+```
+collected 184 items
+... 183 passed, 1 skipped ...
+183 passed, 1 skipped in 9.94s
+```
+Same single skip as before (`test_dsa_console_script_runs_end_to_end`,
+PATH-related, not a regression) — 7 new tests this round, no failures.
+
+Real CLI output (fresh `out/run.db`, fresh `logs/events.log`):
+```
+$ dsa query --db out/run.db --label truck
+                    4 matching frame(s), showing matched detections
++-------------------------------------------------------------------------------------+
+| Frame | Time     | Zone   | Label   | Color | Make | Model | VehicleType | Activity |
+|-------+----------+--------+---------+-------+------+-------+-------------+----------|
+| 30    | 12:00:00 | Garage | vehicle | blue  | Ford | F150  | truck       | entering |
+| 31    | 12:01:00 | Garage | vehicle | blue  | Ford | F150  | truck       | parked   |
+| 32    | 12:02:00 | Garage | vehicle | blue  | Ford | F150  | truck       | leaving  |
+| 46    | 16:30:00 | Garage | vehicle | blue  | Ford | F150  | truck       | entering |
++-------------------------------------------------------------------------------------+
+
+$ dsa query --db out/run.db --label van
+                        1 matching frame(s), showing matched detections
++---------------------------------------------------------------------------------------------+
+| Frame | Time     | Zone         | Label   | Color | Make | Model | VehicleType | Activity   |
+|-------+----------+--------------+---------+-------+------+-------+-------------+------------|
+| 38    | 12:45:00 | Loading Dock | vehicle | white | -    | -     | van         | delivering |
++---------------------------------------------------------------------------------------------+
+```
+`logs/events.log` (exactly 14 lines, confirmed with `wc -l`):
+```
+Person loitering at Main Gate, 00:01:00.
+ALERT [WARNING] Person loitering at Main Gate since 00:01:00 (raised 00:02:00)
+Person walking at Main Gate, 02:00:00.
+Person trespassing at Restricted Zone, 03:00:00.
+ALERT [CRITICAL] Person in restricted zone: Restricted Zone (raised 03:00:00)
+Blue Ford F150 spotted at Garage (entering), 12:00:00.
+Person loitering at Main Gate, 12:10:00.
+White van spotted at Loading Dock (delivering), 12:45:00.
+Blue Ford F150 spotted at Garage (entering), 16:30:00.
+ALERT [INFO] Blue Ford F150 entered Garage (visit 2 today) (raised 16:30:00)
+ALERT [WARNING] Drone battery warning: 18.0% at Front Yard (raised 18:30:00)
+ALERT [CRITICAL] Drone battery critical: 8.0% at East Perimeter (raised 22:00:00)
+Unidentified vehicle spotted at Main Gate (idling), 23:10:00.
+ALERT [WARNING] Unidentified vehicle detected at Main Gate after hours (raised 23:10:00)
+```
+`dsa summary --db out/run.db`:
+```
+Context Memory summary:
+Tracked vehicles:
+  - Blue Ford F150 (id 4): 2 visit(s), zones=[Garage], first_seen=12:00:00, last_seen=16:30:00
+  - White van (id 6): 1 visit(s), zones=[Loading Dock], first_seen=12:45:00, last_seen=12:45:00
+Recent person/unidentified-vehicle episodes (1 shown):
+  - Unidentified vehicle idling in Main Gate from 23:10:00 to 23:10:00
+Episode digest, older episodes (4 shown):
+  - Person loitering in Main Gate from 00:01:00 to 00:04:00
+  - Person walking in Main Gate from 02:00:00 to 02:00:00
+  - Person trespassing in Restricted Zone from 03:00:00 to 03:00:00
+  - Person walking in Main Gate from 12:10:00 to 12:13:00
+Episode counts by zone:
+  - Main Gate: 4
+  - Restricted Zone: 1
+Recent alerts:
+  - [WARNING] Person loitering at Main Gate since 00:01:00 (00:02:00)
+  - [CRITICAL] Person in restricted zone: Restricted Zone (03:00:00)
+  - [INFO] Blue Ford F150 entered Garage (visit 2 today) (16:30:00)
+  - [WARNING] Drone battery warning: 18.0% at Front Yard (18:30:00)
+  - [CRITICAL] Drone battery critical: 8.0% at East Perimeter (22:00:00)
+  - [WARNING] Unidentified vehicle detected at Main Gate after hours (23:10:00)
+```
+Note the last digest line reads "Person **walking** in Main Gate from
+12:10:00 to 12:13:00" rather than "loitering" — that episode's detected
+activity changed from loitering (12:10–12:12) to walking (12:13) before
+it closed, and the digest records `last_activity` (final observed state
+at eviction), not first. This is correct, not a bug: a compact digest
+necessarily summarizes to one activity per episode, and "what it was
+last seen doing" is at least as defensible a choice as "what it started
+doing" — flagging for awareness, not proposing a fix.
+
+Review / customize:
+- `--label`'s OR-across-four-columns resolution means a term that happens
+  to match two different things ambiguously (not possible with today's
+  vocab, but e.g. if a future `make`/`model` value collided with a
+  `vehicle_type` string) would match both without distinction — fine
+  given today's actual vocab, worth knowing if `config/vocab.yaml` grows.
+- Dropping bm25 ranking from `search_text` in favor of chronological order
+  is a real behavior change for anyone who *wanted* relevance ranking —
+  not requested here, but worth knowing if a future part wants both (e.g.
+  a `--sort relevance` option).

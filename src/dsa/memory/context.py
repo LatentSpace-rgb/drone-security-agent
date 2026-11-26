@@ -59,6 +59,7 @@ class _MemoryConfig:
     recent_alerts_window: int
     max_inactive_s: int
     max_standalone_entities: int
+    episode_digest_window: int
 
 
 def _load_memory_config(path: Path) -> _MemoryConfig:
@@ -82,6 +83,7 @@ def _load_memory_config(path: Path) -> _MemoryConfig:
             recent_alerts_window=int(raw["recent_alerts_window"]),
             max_inactive_s=int(float(eviction["max_inactive_hours"]) * _SECONDS_PER_HOUR),
             max_standalone_entities=int(eviction["max_standalone_entities"]),
+            episode_digest_window=int(raw["episode_digest_window"]),
         )
     except KeyError as exc:
         raise MemoryConfigError(f"{path}: missing required key {exc}") from exc
@@ -106,6 +108,7 @@ class TrackedEntity:
     color: str | None = None
     make: str | None = None
     model: str | None = None
+    vehicle_type: str | None = None  # Part 7: description() fallback when make/model are unknown
     first_seen: str = ""
     last_seen: str = ""
     last_activity: str | None = None
@@ -120,16 +123,46 @@ class TrackedEntity:
         return len(self.visits)
 
     def description(self) -> str:
-        """Human-readable label, e.g. "Blue Ford F150" or "Person"."""
-        parts = [p for p in (self.color.capitalize() if self.color else None, self.make, self.model) if p]
-        return " ".join(parts) if parts else self.label.capitalize()
+        """Human-readable label: "Blue Ford F150" (make/model known), "White
+        van" (only color/vehicle_type known), "Unidentified vehicle" (a
+        vehicle with no identifying attribute at all), or "Person"."""
+        if self.label != "vehicle":
+            return self.label.capitalize()
+        color_part = self.color.capitalize() if self.color else None
+        if self.make or self.model:
+            parts = [p for p in (color_part, self.make, self.model) if p]
+            return " ".join(parts)
+        if self.vehicle_type:
+            parts = [p for p in (color_part, self.vehicle_type) if p]
+            return " ".join(parts)
+        return "Unidentified vehicle"
 
 
-def _make_event(frame: Frame, entity: TrackedEntity, event_type: str, visit_count: int) -> Event:
+@dataclass
+class EpisodeDigestEntry:
+    """A compact, permanent record of one standalone episode, captured at
+    the moment it's evicted from live memory (see `_remove_standalone`)."""
+
+    description: str
+    zone: str
+    start_ts: str
+    end_ts: str
+    activity: str | None = None
+
+
+def _make_event(
+    frame: Frame,
+    entity: TrackedEntity,
+    event_type: str,
+    visit_count: int,
+    activity: str | None = None,
+) -> Event:
     if event_type == "new_visit" and entity.label == "vehicle":
         message = f"{entity.description()} entered {frame.telemetry.location} (visit {visit_count} today)"
     elif event_type == "new_entity":
         message = f"New entity observed: {entity.description()} at {frame.telemetry.location}"
+    elif event_type == "new_episode":
+        message = f"New episode observed: {entity.description()} at {frame.telemetry.location}"
     else:
         message = f"{entity.description()} observed at {frame.telemetry.location}"
     return Event(
@@ -142,6 +175,7 @@ def _make_event(frame: Frame, entity: TrackedEntity, event_type: str, visit_coun
             "label": entity.label,
             "entity_id": str(entity.entity_id),
             "visit_count": str(visit_count),
+            "activity": activity or "",
         },
     )
 
@@ -161,12 +195,16 @@ class EntityTracker:
         self._recent_events: deque[Event] = deque(maxlen=self._cfg.recent_events_window)
         self._recent_alerts: deque[Alert] = deque(maxlen=self._cfg.recent_alerts_window)
         self._last_frame_ts_s: int | None = None
+        self._episode_digest: deque[EpisodeDigestEntry] = deque(maxlen=self._cfg.episode_digest_window)
+        self._episode_zone_counts: dict[str, int] = {}
 
     # -- update -------------------------------------------------------------
 
     def update(self, frame: Frame, detections: list[Detection]) -> list[Event]:
         """Fold one frame's detections into entity/visit state, returning
-        whatever memory Events were generated (new_entity, new_visit)."""
+        whatever memory Events were generated (new_entity/new_visit for
+        identifiable vehicles, new_episode for persons and unidentifiable
+        vehicles)."""
         now_s = timestamp_to_seconds(frame.timestamp)
         if self._last_frame_ts_s is not None and now_s < self._last_frame_ts_s:
             self._on_new_day()
@@ -217,8 +255,8 @@ class EntityTracker:
             entity = self._new_entity(detection, frame.timestamp, standalone=False)
             self._vehicle_index[key] = entity.entity_id
             self._start_visit(entity, frame, detection.zone)
-            events.append(_make_event(frame, entity, "new_entity", entity.visits_today_count))
-            events.append(_make_event(frame, entity, "new_visit", entity.visits_today_count))
+            events.append(_make_event(frame, entity, "new_entity", entity.visits_today_count, activity))
+            events.append(_make_event(frame, entity, "new_visit", entity.visits_today_count, activity))
         else:
             entity = self._entities[entity_id]
             # still "inside" if its last known activity wasn't "leaving" --
@@ -234,7 +272,7 @@ class EntityTracker:
                 entity.last_seen = frame.timestamp
             else:
                 self._start_visit(entity, frame, detection.zone)
-                events.append(_make_event(frame, entity, "new_visit", entity.visits_today_count))
+                events.append(_make_event(frame, entity, "new_visit", entity.visits_today_count, activity))
 
         entity.last_activity = activity
         return events
@@ -267,9 +305,11 @@ class EntityTracker:
         entity.visits.append(Visit(start_ts=frame.timestamp, end_ts=frame.timestamp))
         entity.visits_today_count = 1
         entity.zones_visited.add(detection.zone)
-        entity.last_activity = detection.attributes.get("activity")
+        activity = detection.attributes.get("activity")
+        entity.last_activity = activity
         self._open_standalone[key] = entity.entity_id
-        return [_make_event(frame, entity, "new_entity", 1)]
+        self._episode_zone_counts[detection.zone] = self._episode_zone_counts.get(detection.zone, 0) + 1
+        return [_make_event(frame, entity, "new_episode", 1, activity)]
 
     def _new_entity(self, detection: Detection, ts: str, standalone: bool) -> TrackedEntity:
         entity = TrackedEntity(
@@ -278,6 +318,7 @@ class EntityTracker:
             color=detection.attributes.get("color"),
             make=detection.attributes.get("make"),
             model=detection.attributes.get("model"),
+            vehicle_type=detection.attributes.get("vehicle_type"),
             first_seen=ts,
             last_seen=ts,
             standalone=standalone,
@@ -306,8 +347,19 @@ class EntityTracker:
                 self._remove_standalone(eid)
 
     def _remove_standalone(self, entity_id: int) -> None:
-        if self._entities.pop(entity_id, None) is None:
+        entity = self._entities.pop(entity_id, None)
+        if entity is None:
             return
+        zones = ", ".join(sorted(entity.zones_visited)) or "-"
+        self._episode_digest.append(
+            EpisodeDigestEntry(
+                description=entity.description(),
+                zone=zones,
+                start_ts=entity.first_seen,
+                end_ts=entity.last_seen,
+                activity=entity.last_activity,
+            )
+        )
         for key, eid in list(self._open_standalone.items()):
             if eid == entity_id:
                 del self._open_standalone[key]
@@ -336,7 +388,10 @@ class EntityTracker:
 
     def summary_text(self) -> str:
         """Compact running summary: tracked vehicles, recent person/
-        unidentified-vehicle episodes, and recent alerts. Intended for the
+        unidentified-vehicle episodes still live, a bounded digest of
+        *older* such episodes already evicted from live memory (so e.g. a
+        midnight loiterer is still mentioned after the run moves well past
+        it), per-zone episode counts, and recent alerts. Intended for the
         Part 8 agent to read directly rather than re-scanning raw events.
         """
         lines = ["Context Memory summary:"]
@@ -359,9 +414,32 @@ class EntityTracker:
             lines.append(f"Recent person/unidentified-vehicle episodes ({len(episodes)} shown):")
             for entity in episodes:
                 zones = ", ".join(sorted(entity.zones_visited)) or "-"
-                lines.append(f"  - {entity.label} in {zones} from {entity.first_seen} to {entity.last_seen}")
+                activity_part = f"{entity.last_activity} " if entity.last_activity else ""
+                lines.append(
+                    f"  - {entity.description()} {activity_part}in {zones} "
+                    f"from {entity.first_seen} to {entity.last_seen}"
+                )
         else:
             lines.append("Recent person/unidentified-vehicle episodes: none")
+
+        digest = list(self._episode_digest)
+        if digest:
+            lines.append(f"Episode digest, older episodes ({len(digest)} shown):")
+            for entry in digest:
+                activity_part = f"{entry.activity} " if entry.activity else ""
+                lines.append(
+                    f"  - {entry.description} {activity_part}in {entry.zone} "
+                    f"from {entry.start_ts} to {entry.end_ts}"
+                )
+        else:
+            lines.append("Episode digest, older episodes: none")
+
+        if self._episode_zone_counts:
+            lines.append("Episode counts by zone:")
+            for zone in sorted(self._episode_zone_counts):
+                lines.append(f"  - {zone}: {self._episode_zone_counts[zone]}")
+        else:
+            lines.append("Episode counts by zone: none")
 
         if self._recent_alerts:
             lines.append("Recent alerts:")
@@ -376,8 +454,12 @@ class EntityTracker:
 
     def snapshot_to(self, index: FrameIndex) -> None:
         """Write the full current state to `index`'s entities/entity_visits
-        tables, plus the bounded recent-alerts buffer to `recent_alerts`
-        (full-replace, not incremental, for all three)."""
+        tables, the bounded recent-alerts buffer to `recent_alerts`, and
+        the episode digest/zone counts to `episode_digest`/
+        `episode_zone_counts` (full-replace, not incremental, for all
+        four) -- the digest/counts matter here specifically so
+        `restore_from()` (the only way `dsa summary` sees this state)
+        doesn't lose episodes already evicted from live memory."""
         entity_rows: list[dict[str, object]] = []
         visit_rows: list[dict[str, object]] = []
         next_visit_id = 1
@@ -389,6 +471,7 @@ class EntityTracker:
                     "color": entity.color,
                     "make": entity.make,
                     "model": entity.model,
+                    "vehicle_type": entity.vehicle_type,
                     "first_seen": entity.first_seen,
                     "last_seen": entity.last_seen,
                     "occurrence_count": entity.visit_count,
@@ -422,20 +505,36 @@ class EntityTracker:
         ]
         index.save_alerts_snapshot(alert_rows)
 
+        digest_rows = [
+            {
+                "id": i,
+                "description": e.description,
+                "zone": e.zone,
+                "start_ts": e.start_ts,
+                "end_ts": e.end_ts,
+                "activity": e.activity,
+            }
+            for i, e in enumerate(self._episode_digest, start=1)
+        ]
+        index.save_episode_digest_snapshot(digest_rows, dict(self._episode_zone_counts))
+
     @classmethod
     def restore_from(cls, index: FrameIndex, config_path: Path | None = None) -> EntityTracker:
         """Rebuild a tracker from `index`'s entities/entity_visits/
-        recent_alerts snapshot.
+        recent_alerts/episode_digest/episode_zone_counts snapshot.
 
         Vehicle identities are fully resumable (their visit-continuation
         state -- last_seen/last_activity -- is restored exactly). Standalone
-        (person/unidentified-vehicle) episodes are restored as closed,
-        read-only history: their data (zones, first/last seen) is exact,
-        but a later sighting of the same (label, zone) always starts a
-        brand-new episode rather than resuming the restored one, since the
-        snapshot has no "was this still open" flag. The recent-alerts
-        buffer round-trips exactly (including `entity_id`), in original
-        order. See docs/ARCHITECTURE.md.
+        (person/unidentified-vehicle) episodes still live in `_entities` are
+        restored as closed, read-only history: their data (zones, first/
+        last seen) is exact, but a later sighting of the same (label, zone)
+        always starts a brand-new episode rather than resuming the restored
+        one, since the snapshot has no "was this still open" flag. Episodes
+        already evicted by snapshot time aren't lost, though -- the episode
+        digest and per-zone counts round-trip exactly, which is what lets
+        `summary_text()` (and so `dsa summary`) still mention them. The
+        recent-alerts buffer round-trips exactly too (including
+        `entity_id`), in original order. See docs/ARCHITECTURE.md.
         """
         tracker = cls(config_path)
         entity_rows, visit_rows = index.load_entities_snapshot()
@@ -461,6 +560,7 @@ class EntityTracker:
                 color=color,
                 make=make,
                 model=model,
+                vehicle_type=row.get("vehicle_type"),
                 first_seen=str(row["first_seen"]),
                 last_seen=str(row["last_seen"]),
                 last_activity=row.get("last_activity"),
@@ -487,5 +587,18 @@ class EntityTracker:
                     entity_id=row.get("entity_id"),
                 )
             )
+
+        digest_rows, zone_counts = index.load_episode_digest_snapshot()
+        for row in digest_rows:
+            tracker._episode_digest.append(
+                EpisodeDigestEntry(
+                    description=str(row["description"]),
+                    zone=str(row["zone"]),
+                    start_ts=str(row["start_ts"]),
+                    end_ts=str(row["end_ts"]),
+                    activity=row.get("activity"),
+                )
+            )
+        tracker._episode_zone_counts = dict(zone_counts)
 
         return tracker

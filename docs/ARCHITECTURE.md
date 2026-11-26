@@ -119,12 +119,38 @@ not required for the core pipeline or its tests.
   - **Snapshot/restore limitation.** `snapshot_to`/`restore_from` fully
     resume a persistent vehicle identity (its visit-continuation state —
     `last_seen`/`last_activity` — round-trips exactly). A standalone
-    episode's *data* (zones, first/last seen) round-trips exactly too,
-    but it is restored as closed: the schema has no "was this still open"
-    flag, so a later sighting of the same (label, zone) after a restore
-    always starts a new episode rather than resuming the old one. The
-    bounded recent-alerts buffer (`recent_alerts` table, below) round-trips
-    exactly, including each alert's `entity_id`.
+    episode still live in `_entities` at snapshot time has its *data*
+    (zones, first/last seen) round-trip exactly too, but it is restored as
+    closed: the schema has no "was this still open" flag, so a later
+    sighting of the same (label, zone) after a restore always starts a new
+    episode rather than resuming the old one. The bounded recent-alerts
+    buffer (`recent_alerts` table, below) round-trips exactly, including
+    each alert's `entity_id`.
+
+  - **Part 7: `new_episode` event type, description() fallback,
+    episode digest.** Standalone (person/unidentified-vehicle) episodes
+    now emit event type `"new_episode"`, not `"new_entity"` — that name is
+    reserved for an actual new *identity* (a persistent vehicle's
+    first-ever sighting), which episodes fundamentally aren't.
+    `TrackedEntity.description()` gained a fallback chain for vehicles:
+    make/model (`"Blue Ford F150"`) → color + `vehicle_type` when make/
+    model are unknown but the Analyzer still derived a coarse type
+    (`"White van"`) → `"Unidentified vehicle"` when no identifying
+    attribute exists at all. Separately, a standalone episode evicted from
+    `_entities` (see below) used to simply vanish from `summary_text()`
+    once its "last 10" window passed — the **episode digest** (a bounded
+    `deque[EpisodeDigestEntry]`, `episode_digest_window` in
+    `config/memory.yaml`) now records `{description, zone, start_ts,
+    end_ts, activity}` (the entity's `last_activity` at eviction time) at
+    the exact moment an episode is evicted, and an unbounded
+    `dict[zone, count]` tally increments once per new episode (not per
+    sighting). Both round-trip through `snapshot_to`/`restore_from` (new
+    `episode_digest`/`episode_zone_counts` tables below) specifically
+    *because* `dsa summary` only ever sees Context Memory through
+    `restore_from()` — without persisting them, the CLI's summary would
+    never show an episode old enough to have been evicted, defeating the
+    requirement that a question like "any suspicious activity at night?"
+    be answerable from `summary_text()` alone.
 
 - **Alert Engine.** Evaluates rules against two inputs directly: (a)
   Context Memory updates (object-driven alerts, e.g. loitering, repeat
@@ -165,6 +191,14 @@ not required for the core pipeline or its tests.
   `new_visit` event already represents one distinct recurrence, not a
   repeated signal for one ongoing condition.
 
+  **Part 7: every alert recorded, not just Rule 5.** Part 6 flagged that
+  only `evaluate_entity_events()`'s alerts ever reached
+  `EntityTracker.record_alerts()` (per `scripts/demo_memory.py`'s manual
+  wiring) — `Pipeline` now calls `record_alerts()` with the combined
+  result of `evaluate()` *and* `evaluate_entity_events()` every tick, so
+  `summary_text()`'s "Recent alerts" section (and so `dsa summary`)
+  reflects all five rules, not just repeat-vehicle-entry.
+
 - **Event Log.** Append-only record of everything that happened
   (`events` table), fed directly by the pipeline — Analyzer detections
   (a sighting happened) and Context Memory (entity entered/left, visit
@@ -194,6 +228,103 @@ not required for the core pipeline or its tests.
   back to a deterministic, offline Q&A implementation when
   `ANTHROPIC_API_KEY` is unset, so the agent layer is usable with no
   credentials; live LLM calls are an enhancement, not a requirement.
+
+- **Pipeline (Part 7, `src/dsa/pipeline.py`).** Formalizes the
+  Simulator→Analyzer→Context Memory→Alert Engine→stores wiring above as
+  one streaming, persisting object — `scripts/demo_memory.py`/
+  `demo_alerts.py` did this by hand and never persisted to `FrameIndex`
+  at all. `Pipeline.frames()` is a generator: it processes and yields one
+  frame at a time (the Simulator's own generator is never materialized
+  into a list), buffering frames/detections/events/alerts and flushing
+  them to `FrameIndex` every `batch_size` frames, snapshotting Context
+  Memory every `snapshot_every` frames and once more at the end. Every
+  alert from every rule (not just Rule 5, the previous gap flagged in
+  Part 6) is fed into `EntityTracker.record_alerts()` each tick.
+
+  **Atomic chunk flush, and why.** A chunk's frames/events/alerts commit
+  together via `FrameIndex.transaction()` — a single SQLite transaction,
+  not three independent ones — specifically so `FrameIndex.max_frame_id()`
+  is always a safe resume watermark: a frame can never appear without its
+  own events/alerts already committed alongside it. `Pipeline(...,
+  resume=True)` restores Context Memory via `EntityTracker.restore_from()`
+  and skips any frame at or below that watermark (or an explicitly given
+  `resume_after_frame_id`) when replaying the same scenario. `AlertEngine`'s
+  own short-window state (loitering streaks, cooldowns, battery hysteresis)
+  is *not* part of this snapshot/resume story — a resumed run only
+  guarantees identical Context Memory state, not identical alert timing for
+  a rule whose window straddles the exact resume point (tested with a
+  resume boundary clear of any such window; see `tests/test_pipeline.py`).
+
+  **The event log is best-effort, not transactional with the database.**
+  `logs/events.log` (gitignored) gets a human-readable line *as each frame
+  is processed* — before that frame's chunk is even flushed — so a chunk
+  that later fails to commit (and gets reprocessed on resume) will have
+  already written its lines once. This is accepted: the log is for a
+  human tailing a live run, not a queryable system of record (that's the
+  durable `events`/`alerts` tables below, which the atomic flush does
+  protect exactly). Two line types, written in frame order:
+  - **"Spotted" lines, one per Context Memory `Event`, minus one skip** —
+    never once per frame, since a continuing visit/episode emits no Event
+    at all (reusing Part 6's existing dedup, not new filtering logic). A
+    persistent vehicle's first-ever visit emits a paired `new_entity` +
+    `new_visit` Event in the same tick; only the `new_visit` one is
+    logged, so **every vehicle's `new_entity` Event is deliberately
+    unlogged but still persisted** to the durable `events` table. This is
+    exactly why `night_patrol.json` produces **10** raw `events` rows but
+    only **8** log lines: the F150's and the white van's `new_entity`
+    Events (one each, for their first-ever visit) are the 2 "missing"
+    ones — `tests/test_pipeline.py` asserts both numbers explicitly so
+    this gap stays intentional, not a silent discrepancy.
+  - **Wording is consistent per label, not per event type.** Every
+    vehicle line — first visit, a later return visit, or a standalone/
+    unidentified-vehicle episode alike — reads `"<description> spotted at
+    <zone> (<activity>), <time>."` (the parenthetical is omitted if no
+    activity was observed): e.g. "Blue Ford F150 spotted at Garage
+    (entering), 12:00:00." for its first visit *and* "Blue Ford F150
+    spotted at Garage (entering), 16:30:00." for its second — there is no
+    separate "entering"-as-verb form, "spotted" is the vehicle verb,
+    always, with the activity alongside it rather than replacing it.
+    Every person line instead uses the observed activity *as* the verb,
+    since a person has no identity-reveal moment distinct from what
+    they're doing: `"Person loitering at Main Gate, 00:01:00."`.
+  - **Alert lines, one per `Alert`**: `"ALERT [<SEVERITY>] <message>
+    (raised <timestamp>)"`.
+  - **The log truncates on a fresh run, appends only when resuming.**
+    `Pipeline` opens `logs/events.log` in `"w"` mode unless `resume=True`
+    — otherwise running the same scenario twice (e.g. two `dsa run`s, or
+    a `dsa run --overwrite`) would keep appending to the same default
+    path forever. A resumed run intentionally appends, since it's a
+    continuation of the same logical run whose earlier lines are already
+    correct.
+
+- **CLI (Part 7, `src/dsa/cli.py`, entry point `dsa`).** `dsa run
+  <scenario.json> --db PATH [--speed N] [--analyzer rule] [--log PATH]
+  [--overwrite]` drives a `Pipeline` end to end; `dsa query --db PATH
+  [--label/--color/--make/--model/--vehicle-type/--activity/--zone]
+  [--from --to] [--text ...]` reads `FrameIndex.query_by_object`/
+  `search_text` directly (no new read method needed) and shows the
+  matched detections, not just frames; `dsa alerts --db PATH [--severity
+  ..]` and `dsa summary --db PATH` read the durable `alerts` table and
+  `EntityTracker.restore_from(index).summary_text()` respectively. `dsa
+  run` enforces the one-DB-per-run convention (see INDEXING_NOTES.md):
+  it refuses to run against an existing `--db` path unless `--overwrite`
+  is explicitly given (which deletes the file first) — `FrameIndex`
+  itself still has no such check. `--speed` is simulated seconds per real
+  second (the Simulator's existing pacing semantic, just surfaced and
+  documented here and in the README): `0` (default) is as-fast-as-
+  possible, `600` replays a ~24h scenario in about 2.5 real minutes.
+
+  `--label` is resolved semantically, not as a literal `detections.label`
+  equality check (`_resolve_label_clause` in `frame_index.py`): it matches
+  `label`, `vehicle_type`, `make`, OR `model`, case-insensitively, in one
+  parameterized clause — so `--label truck` finds the blue Ford F150's
+  frames (whose literal `label` column is `"vehicle"`, not `"truck"`) the
+  same way `--vehicle-type truck` already did, `--label person` still
+  works exactly as before, and an unrecognized term (`--label bicycle`)
+  simply returns no frames rather than erroring. Every query method —
+  `query_by_time`/`query_by_object`/`search_text` — now also agrees on
+  result order: chronological by `frames.timestamp`, not FTS5's bm25
+  relevance ranking (see INDEXING_NOTES.md's "Result order" note).
 
 ## Data Flow (one frame)
 
@@ -260,13 +391,15 @@ CREATE INDEX idx_detections_label ON detections(label);
 -- one row per tracked object identity (or standalone person/unidentified
 -- vehicle episode -- see Context Memory above). zones_visited/last_activity
 -- are additive beyond the Part 1 design, same precedent as detections.
--- identity/vehicle_type added in Part 3/4.
+-- identity/vehicle_type added in Part 3/4; entities.vehicle_type (Part 7,
+-- description() fallback) is distinct from that.
 CREATE TABLE entities (
     id               INTEGER PRIMARY KEY,
     label            TEXT NOT NULL,
     color            TEXT,
     make             TEXT,
     model            TEXT,
+    vehicle_type     TEXT,            -- Part 7: description() fallback ("White van") when make/model are unknown
     first_seen       TEXT NOT NULL,
     last_seen        TEXT NOT NULL,
     occurrence_count INTEGER NOT NULL DEFAULT 0,
@@ -297,30 +430,66 @@ CREATE TABLE recent_alerts (
     entity_id  INTEGER REFERENCES entities(id)
 );
 
--- append-only log of everything worth remembering
+-- Part 7: now actually implemented (Part 1-6 only documented this
+-- shape; FrameIndex.add_events_batch/get_events). entity_id is
+-- deliberately NOT a foreign key to entities(id), unlike recent_alerts
+-- above -- entities is a periodic, full-replace Context Memory snapshot,
+-- while events are appended every chunk, so an entity_id can legitimately
+-- be referenced here well before the next snapshot ever writes that
+-- entity's row. context is Event.context JSON-serialized, or NULL.
 CREATE TABLE events (
     id         INTEGER PRIMARY KEY,
     timestamp  TEXT NOT NULL,
-    entity_id  INTEGER REFERENCES entities(id),
+    entity_id  INTEGER,
     frame_id   INTEGER REFERENCES frames(id),
     message    TEXT NOT NULL,
     context    TEXT
 );
 CREATE INDEX idx_events_timestamp ON events(timestamp);
 
--- rule-triggered alerts only, own table (not a view over events)
--- severity is one of: "info" | "warning" | "critical" (see models.Severity)
+-- Part 7: now actually implemented (FrameIndex.add_alerts_batch/
+-- get_alerts). severity is one of: "info" | "warning" | "critical" (see
+-- models.Severity). entity_id is not a foreign key, same reason as
+-- events.entity_id above. Column is "rule_triggered" (this table's
+-- original Part 1 name) even though dsa.models.Alert's field is named
+-- `rule` -- mapped between the two in FrameIndex._insert_alerts/
+-- _row_to_alert.
 CREATE TABLE alerts (
     id             INTEGER PRIMARY KEY,
     timestamp      TEXT NOT NULL,
     frame_id       INTEGER NOT NULL REFERENCES frames(id),
-    entity_id      INTEGER REFERENCES entities(id),  -- nullable: telemetry-only alerts
+    entity_id      INTEGER,          -- nullable: telemetry-only alerts
     rule_triggered TEXT NOT NULL,
     severity       TEXT NOT NULL,
     message        TEXT NOT NULL
 );
 CREATE INDEX idx_alerts_timestamp ON alerts(timestamp);
+
+-- Part 7: EntityTracker's bounded episode digest + per-zone episode
+-- counts (see Context Memory above), snapshotted the same way as
+-- entities/recent_alerts so EntityTracker.restore_from() -- the only way
+-- `dsa summary` sees this state -- doesn't lose episodes already evicted
+-- from live memory by snapshot time.
+CREATE TABLE episode_digest (
+    id          INTEGER PRIMARY KEY,
+    description TEXT NOT NULL,
+    zone        TEXT NOT NULL,
+    start_ts    TEXT NOT NULL,
+    end_ts      TEXT NOT NULL,
+    activity    TEXT             -- entity.last_activity at eviction time
+);
+
+CREATE TABLE episode_zone_counts (
+    zone   TEXT PRIMARY KEY,
+    count  INTEGER NOT NULL
+);
 ```
+
+`FrameIndex.transaction()` (Part 7) lets a caller commit several of the
+above inserts atomically in one SQLite transaction — `Pipeline` uses it to
+flush one chunk's frames + events + alerts together, so a frame can never
+end up persisted without its own events/alerts (see the Pipeline section
+above for why that matters for resume).
 
 `dsa.models.Alert` now carries this same optional `entity_id` (Part 6):
 populated for object-driven rules that have one (so far, only

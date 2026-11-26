@@ -31,6 +31,23 @@ pip install -r requirements-vlm.txt
 pytest
 ```
 
+## CLI
+
+```
+dsa run data/scenarios/night_patrol.json --db out/run.db
+dsa query --db out/run.db --vehicle-type truck
+dsa alerts --db out/run.db --severity critical
+dsa summary --db out/run.db
+```
+
+`dsa run` always writes a fresh database — it refuses if `--db` already
+exists, unless you pass `--overwrite` (which deletes the existing file
+first). `--speed` is **simulated seconds per real second**: `0` (the
+default) replays as fast as possible with no pacing delay; `--speed 1`
+replays in real time; `--speed 600` replays a ~24-hour scenario like
+`night_patrol.json` in about 2.5 real minutes (86400s of simulated time /
+600 = 144s). See `dsa <command> --help` for the full set of flags.
+
 ## Development rules
 
 See `CLAUDE.md` for the rules governing how this repo is built (one part at a

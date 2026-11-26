@@ -27,3 +27,10 @@ recent_alerts_window: 50
 eviction:
   max_inactive_hours: 2.0
   max_standalone_entities: 500
+
+# Part 7: a bounded digest of standalone (person/unidentified-vehicle)
+# episodes, recorded at the moment each one is evicted from live memory
+# above -- so summary_text() can still mention an episode from hours ago
+# even though it's long gone from `_entities`. In-RAM only, not
+# snapshotted (see docs/ARCHITECTURE.md's Context Memory section).
+episode_digest_window: 100
