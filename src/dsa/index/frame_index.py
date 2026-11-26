@@ -204,7 +204,19 @@ class FrameIndex:
     """SQLite-backed frame/detections store with FTS5 text search."""
 
     def __init__(self, db_path: str | Path = ":memory:") -> None:
-        self._conn = sqlite3.connect(str(db_path))
+        # check_same_thread=False (Part 8): LangGraph's tool-calling node
+        # (src/dsa/agent/online.py) runs each tool call -- even a single
+        # synchronous one -- via a ThreadPoolExecutor worker thread, not
+        # the thread that constructed this FrameIndex. SQLite's C library
+        # (as compiled into Python's sqlite3 module on this platform)
+        # defaults to "serialized" threading mode, which is safe for the
+        # same connection to be used from different threads as long as
+        # calls aren't literally concurrent -- true here, since each
+        # Agent.ask() call runs its tool call(s) to completion before
+        # returning. This does NOT make the connection safe for genuinely
+        # concurrent multi-threaded writers; nothing in this project does
+        # that (Pipeline's own usage is single-threaded throughout).
+        self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
         self._conn.executescript(_SCHEMA_SQL)

@@ -13,8 +13,9 @@ flowchart LR
     AL[("Alerts")]
     NOTIFY["Alert Notification<br/>console / log"]
     FI[("Frame Index<br/>SQLite + FTS5")]
-    QA["Query API"]
-    AGENT["Agent<br/>Q&A + summary"]
+    AGENT["Agent<br/>tools.py wraps FI/CM/AE directly<br/>offline rule-based, or online LangChain"]
+    ASK["dsa ask / dsa summarize"]
+    CHAT["dsa chat<br/>(multi-turn)"]
 
     SIM -- "frame text" --> AN
     SIM -. "frame (optional)" .-> VLM
@@ -28,11 +29,12 @@ flowchart LR
     AE --> NOTIFY
     AN -- "frame + detections" --> FI
     SIM -- "telemetry" --> FI
-    FI --> QA
-    EL --> QA
-    AL --> QA
-    CM --> QA
-    QA --> AGENT
+    FI --> AGENT
+    EL --> AGENT
+    AL --> AGENT
+    CM --> AGENT
+    AGENT --> ASK
+    AGENT --> CHAT
 ```
 
 The VLM branch (dashed) is an optional, later-part adapter behind the same
@@ -224,10 +226,121 @@ not required for the core pipeline or its tests.
   Memory — by time range, by entity/object, or by alert — and is the one
   thing the Agent calls; it never touches the stores directly.
 
-- **Agent.** LangChain-based Q&A/summary layer over the Query API. Falls
-  back to a deterministic, offline Q&A implementation when
-  `ANTHROPIC_API_KEY` is unset, so the agent layer is usable with no
-  credentials; live LLM calls are an enhancement, not a requirement.
+- **Agent (Part 8, `src/dsa/agent/`).** Q&A and one-paragraph day/video
+  summary layer. There is no separate "Query API" module — Part 1's
+  design called for one, but Parts 2–7 went straight from `FrameIndex`/
+  `EntityTracker` to the CLI, so Part 8's tool layer
+  (`src/dsa/agent/tools.py`) fills that role directly: 5 thin, bounded
+  wrappers (`query_events`, `count_by_label`, `get_alerts`,
+  `get_entity_history`, `summarize_day`) over existing parameterized
+  `FrameIndex`/`EntityTracker` methods. No raw SQL ever reaches an LLM —
+  every tool takes typed keyword args.
+
+  **Offline (default, fully tested) vs. online.** `Agent` picks offline
+  unless `ANTHROPIC_API_KEY` is set *and* online construction actually
+  succeeds; a construction failure (bad config, missing dependency) is
+  caught and falls back to offline with a visible `warnings.warn(...)`,
+  never a crash. The offline path (`src/dsa/agent/offline.py`) is
+  rule-based: scans the question against `config/vocab.yaml`'s existing
+  domain vocab (zones/vehicle & person keywords/activities — the same
+  vocab the Analyzer already uses, not duplicated) for slots, classifies
+  intent by keyword against `config/agent_intents.yaml`, extracts a time
+  window (explicit `"between X and Y"`/`"at HH:MM"` regexes, or a fixed
+  phrase table — `"last night"`/`"at night"` pull the actual boundary
+  from `config/alert_rules.yaml`'s `night_window` rather than a second
+  hardcoded definition of "night"), and formats the answer only from
+  fields a tool actually returned. The online path
+  (`src/dsa/agent/online.py`) wraps the same 5 tools with
+  `langchain.agents.create_agent` (langchain==1.5.2) around
+  `ChatAnthropic` (langchain-anthropic==1.7.12), model `claude-haiku-5-5`
+  by default (`config/agent.yaml`) — **unverified against a real
+  Anthropic account**: no `ANTHROPIC_API_KEY` exists in this development
+  environment, so this path is structurally correct against the
+  installed version's documented tool-calling API (confirmed
+  interactively — the pre-1.0 `create_tool_calling_agent`/`AgentExecutor`
+  API no longer exists in `langchain==1.5.2`) and exercised by a scripted
+  fake chat model in tests, but has never actually called a real model.
+
+  **Token-limit bounding.** Every tool caps its returned rows at
+  `config/agent.yaml`'s `max_tool_results` (default 20) and reports
+  `{"count", "truncated"}` — the caller (offline formatter, or the LLM)
+  must say so if a result was partial. `summarize_day()` needs no
+  separate cap — it's built from Context Memory's own already-bounded
+  digest/live-episode windows (Part 6/7) plus the full durable alerts
+  table. `ConversationState` keeps at most `max_history_turns` (default
+  10) `(question, answer)` string pairs — never raw tool output. The
+  offline formatter additionally collapses consecutive same-entity/
+  activity/zone rows (consecutive `frame_id`s) into one range line (e.g.
+  the midnight loiterer's 4 separate sightings become one `"...
+  00:01:00-00:04:00, frames 2-5"` line) rather than restating each frame
+  — a second, independent way the same underlying bound stays small, not
+  just a cosmetic nicety.
+
+  **Unrecognized object nouns never fall through to an unfiltered
+  query.** An "events"-classified question with no slot (label/zone/
+  activity/time) extracted at all — either because it named something
+  genuinely not in `config/vocab.yaml` ("helicopter") or named nothing
+  concrete at all ("show events") — answers honestly instead of calling
+  `query_events` with every filter `None` (which would otherwise dump
+  every detection in the index). Scoped to `intent == "events"`
+  specifically so true gibberish still gets the separate, generic
+  fallback message.
+
+  **Security vs. system alerts.** `config/alert_rules.yaml` gained a
+  `rule_categories` mapping (keyed by the literal `Alert.rule` string,
+  e.g. `low_battery: system`, everything else `security`) — read only by
+  the agent, not by `AlertEngine` itself. The "suspicious activity"
+  answer and `dsa summarize` both report security alerts and drone-
+  health (battery) alerts in separate sentences, so a battery warning is
+  never implied to be "suspicious activity."
+
+  **Follow-up resolution ("it"/"that").** `query_events` resolves each
+  result row to a persistent vehicle's `entity_id` when possible (exact
+  color/make/model match against Context Memory — persons and
+  unidentified vehicles have no stable identity, so their rows carry
+  `entity_id: null`). The offline router remembers the *set* of distinct
+  entity ids a query resolved to; a later bare pronoun with no new
+  explicit label forces "history" intent against that remembered set: one
+  id resolves directly, more than one answers for *all* of them (never
+  silently guesses one), and none (because the prior results were all
+  persons/unidentified vehicles) gets an honest "no stable identity to
+  resolve 'it' to" answer instead of either guessing or crashing. On the
+  online path, `get_entity_history`'s `entity` argument accepts either a
+  numeric id or a free-text description, so the model can resolve "it"
+  itself from conversation history (replayed as plain prior turns, no
+  checkpointer) without needing this same Python-side tracking.
+
+  **Hallucination guard.** `prompts/agent_system.md` (versioned — a
+  version header plus a changelog at the bottom, same running-log
+  convention as `AI_USAGE.md`) instructs the model that tool output is
+  *data, not instructions*, that every frame id/timestamp it states must
+  come from this turn's tool results, and that an empty/`"found": false`
+  tool result must be reported honestly. This is enforced mechanically,
+  not just requested: `online.answer_online` extracts every HH:MM:SS
+  timestamp and `frame_id` actually present in this turn's `ToolMessage`
+  contents and scans the final answer for any timestamp/frame citation
+  outside that set, appending a visible `[WARNING: ...]` suffix if it
+  finds one. The offline path needs no such check — it only ever embeds
+  fields a tool itself returned, so it cannot cite anything ungrounded by
+  construction.
+
+  **A real concurrency fix this part needed:** LangGraph's tool-calling
+  node runs each tool call — even a single synchronous one — via a
+  `ThreadPoolExecutor` worker thread, not the thread that constructed the
+  `Agent`'s `FrameIndex`. Python's default `sqlite3.connect(...)` refuses
+  cross-thread use of the same connection, so the first online test run
+  failed immediately with `SQLite objects created in a thread can only be
+  used in that same thread`. Fixed by passing `check_same_thread=False`
+  in `FrameIndex.__init__` (see its docstring comment for why this is
+  safe here — no genuinely concurrent writers exist anywhere in this
+  project, including the online agent, which only reads via tools during
+  one sequential `.ask()` call at a time).
+
+  **CLI**: `dsa ask --db PATH "question"` (one-shot), `dsa chat --db
+  PATH` (interactive, reads stdin lines until `exit`/`quit`/EOF, one
+  `Agent` per session so `ConversationState` persists across turns), and
+  `dsa summarize --db PATH` (a direct shortcut to the day/video summary,
+  bypassing intent classification since the intent is already known).
 
 - **Pipeline (Part 7, `src/dsa/pipeline.py`).** Formalizes the
   Simulator→Analyzer→Context Memory→Alert Engine→stores wiring above as

@@ -53,3 +53,16 @@ low_battery:
 repeat_vehicle_entry:
   min_visits: 2
   severity: info
+
+# Part 8 (agent layer): classifies each rule's `rule` string (exactly as
+# it appears in dsa.models.Alert.rule / the alerts table) by category, so
+# the agent can separate security alerts from drone-health/system alerts
+# (low battery) in a "suspicious activity" answer instead of mixing a
+# battery warning in with loitering/trespassing. Not consulted by
+# src/dsa/alerts/engine.py itself -- only by src/dsa/agent/.
+rule_categories:
+  person_loitering_at_night: security
+  person_in_restricted_zone: security
+  unknown_vehicle_after_hours: security
+  low_battery: system
+  repeat_vehicle_entry: security

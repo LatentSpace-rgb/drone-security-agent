@@ -386,6 +386,15 @@ class EntityTracker:
     def recent_events(self) -> list[Event]:
         return list(self._recent_events)
 
+    def episode_digest(self) -> list[EpisodeDigestEntry]:
+        """The bounded digest of standalone episodes evicted from live
+        memory (Part 7), ordered oldest to newest -- see summary_text()."""
+        return list(self._episode_digest)
+
+    def episode_zone_counts(self) -> dict[str, int]:
+        """Lifetime count of new standalone episodes per zone (Part 7)."""
+        return dict(self._episode_zone_counts)
+
     def summary_text(self) -> str:
         """Compact running summary: tracked vehicles, recent person/
         unidentified-vehicle episodes still live, a bounded digest of

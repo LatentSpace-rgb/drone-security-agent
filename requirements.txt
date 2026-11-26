@@ -1,6 +1,7 @@
 pytest
-langchain
-langchain-anthropic
+langchain==1.5.2
+langchain-anthropic==1.7.12
+langchain-core==1.8.4
 pydantic
 rich
 PyYAML

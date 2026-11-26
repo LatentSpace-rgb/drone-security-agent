@@ -1,0 +1,80 @@
+# Offline agent routing (Part 8): question-type keywords and natural-
+# language time phrases, all config-driven per CLAUDE.md. Separate from
+# config/vocab.yaml's domain vocab (zones/vehicle & person keywords/
+# activities), which src/dsa/agent/offline.py also loads as-is to
+# recognize "truck"/"Main Gate"/"loitering" inside a question the same
+# way the Analyzer already does -- this file is only about classifying
+# WHAT KIND of question was asked, and when, not the domain nouns.
+
+# Checked in this order (first match wins) against the lowercased
+# question text.
+intents:
+  summary:
+    - summary
+    - summarize
+    - overview
+    - suspicious activity
+  alerts:
+    - alert
+    - alerts
+    - warning
+    - critical
+  count:
+    - how many
+    - count
+    - number of
+  history:
+    - when did
+    - where is
+    - where was
+    - leave
+    - left
+    - arrive
+    - enter
+    - visit
+  events:
+    - show
+    - list
+    - find
+    - events
+    - where
+
+# A bare pronoun with no new explicit label/zone mentioned forces
+# "history" intent against ConversationState.last_entity_ids (the
+# follow-up resolution mechanism -- see offline.py).
+pronouns:
+  - it
+  - that
+  - this
+  - they
+  - them
+
+# Which detected activities count as "suspicious" for a time-windowed
+# summary question (e.g. "any suspicious activity last night?") --
+# deliberately excludes benign activities like walking/parked/entering/
+# delivering, so a plain walk-through isn't reported as suspicious.
+suspicious_activities:
+  - loitering
+  - trespassing
+  - idling
+
+# Fixed phrase -> time window. "last night"/"at night" pull the actual
+# boundary from config/alert_rules.yaml's loitering.night_window (not
+# duplicated here) since that's the project's one definition of "night."
+time_phrases:
+  last night:
+    use_night_window: true
+  at night:
+    use_night_window: true
+  after midnight:
+    start: "00:00:00"
+    end: "05:00:00"
+  this morning:
+    start: "05:00:00"
+    end: "12:00:00"
+  this afternoon:
+    start: "12:00:00"
+    end: "17:00:00"
+  this evening:
+    start: "17:00:00"
+    end: "22:00:00"

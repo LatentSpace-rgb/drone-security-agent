@@ -1,0 +1,22 @@
+# Agent configuration (Part 8). All thresholds/model settings used by
+# src/dsa/agent/ live here -- nothing is hardcoded in Python, per
+# CLAUDE.md. Only consulted by the online (LangChain) path except for
+# max_tool_results/max_history_turns, which both paths respect.
+
+# langchain-anthropic's ChatAnthropic model id. Unverified against a real
+# Anthropic account in this environment (no ANTHROPIC_API_KEY is set
+# here) -- confirm this is a model your account can actually use before
+# relying on the online path.
+model: claude-haiku-5-5
+temperature: 0.0
+max_tokens: 512
+
+# Every tool caps its returned rows here and reports {"count", "truncated"}
+# so a caller (the offline formatter, or the LLM) always knows whether it
+# is seeing a partial result and must say so -- see src/dsa/agent/tools.py.
+max_tool_results: 20
+
+# ConversationState keeps at most this many (question, answer) string
+# pairs -- never raw tool output -- so a long chat session doesn't grow
+# unbounded.
+max_history_turns: 10

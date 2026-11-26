@@ -17,6 +17,7 @@ from pathlib import Path
 from rich.console import Console
 from rich.table import Table
 
+from dsa.agent import Agent, AgentConfigError
 from dsa.alerts.engine import AlertConfigError
 from dsa.analyzer.base import Analyzer
 from dsa.analyzer.rule_analyzer import RuleBasedAnalyzer
@@ -38,7 +39,7 @@ class CliError(Exception):
     """Raised for a user-facing CLI error (bad path/argument); caught in `main()`."""
 
 
-_KNOWN_ERRORS = (CliError, PipelineError, ScenarioError, FrameIndexError, AlertConfigError, MemoryConfigError)
+_KNOWN_ERRORS = (CliError, PipelineError, ScenarioError, FrameIndexError, AlertConfigError, MemoryConfigError, AgentConfigError)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -89,6 +90,23 @@ def build_parser() -> argparse.ArgumentParser:
 
     summary_p = sub.add_parser("summary", help="Print the Context Memory summary.")
     summary_p.add_argument("--db", type=Path, required=True)
+
+    ask_p = sub.add_parser("ask", help="Ask the agent a one-shot question.")
+    ask_p.add_argument("--db", type=Path, required=True)
+    ask_p.add_argument("question")
+    ask_p.add_argument(
+        "--offline", action="store_true", help="Force the offline deterministic agent even if ANTHROPIC_API_KEY is set."
+    )
+
+    chat_p = sub.add_parser(
+        "chat", help="Interactive multi-turn agent session (reads questions from stdin until 'exit'/'quit'/EOF)."
+    )
+    chat_p.add_argument("--db", type=Path, required=True)
+    chat_p.add_argument("--offline", action="store_true")
+
+    summarize_p = sub.add_parser("summarize", help="Shortcut for the one-paragraph day/video summary.")
+    summarize_p.add_argument("--db", type=Path, required=True)
+    summarize_p.add_argument("--offline", action="store_true")
 
     return parser
 
@@ -245,11 +263,58 @@ def _cmd_summary(args: argparse.Namespace) -> None:
         index.close()
 
 
+def _cmd_ask(args: argparse.Namespace) -> None:
+    _require_db(args.db)
+    index = FrameIndex(args.db)
+    try:
+        agent = Agent(index, force_offline=args.offline)
+        response = agent.ask(args.question)
+        console.print(response.answer)
+        if not response.grounded:
+            console.print("[yellow](warning: this answer was flagged as possibly ungrounded)[/yellow]")
+    finally:
+        index.close()
+
+
+def _cmd_chat(args: argparse.Namespace) -> None:
+    _require_db(args.db)
+    index = FrameIndex(args.db)
+    try:
+        agent = Agent(index, force_offline=args.offline)
+        console.print("[bold]dsa chat[/bold] -- type 'exit' or 'quit' to leave.")
+        for line in sys.stdin:
+            question = line.strip()
+            if not question:
+                continue
+            if question.lower() in ("exit", "quit"):
+                break
+            response = agent.ask(question)
+            console.print(f"> {response.answer}")
+            if not response.grounded:
+                console.print("[yellow](warning: this answer was flagged as possibly ungrounded)[/yellow]")
+    finally:
+        index.close()
+
+
+def _cmd_summarize(args: argparse.Namespace) -> None:
+    _require_db(args.db)
+    index = FrameIndex(args.db)
+    try:
+        agent = Agent(index, force_offline=args.offline)
+        response = agent.summarize()
+        console.print(response.answer)
+    finally:
+        index.close()
+
+
 _DISPATCH: dict[str, Callable[[argparse.Namespace], None]] = {
     "run": _cmd_run,
     "query": _cmd_query,
     "alerts": _cmd_alerts,
     "summary": _cmd_summary,
+    "ask": _cmd_ask,
+    "chat": _cmd_chat,
+    "summarize": _cmd_summarize,
 }
 
 

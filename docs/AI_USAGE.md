@@ -1135,3 +1135,310 @@ Review / customize:
   is a real behavior change for anyone who *wanted* relevance ranking —
   not requested here, but worth knowing if a future part wants both (e.g.
   a `--sort relevance` option).
+
+---
+
+## Part 8 — Agent layer: Q&A, follow-up resolution, video summary (2026-11-26)
+
+**Online path status, stated plainly up front**: no `ANTHROPIC_API_KEY`
+exists anywhere in this development environment. The online
+LangChain+ChatAnthropic path was never actually run against a real model
+— it is structurally complete against `langchain==1.5.2`'s documented
+`create_agent` tool-calling API (verified interactively, see below) and
+exercised by tests via a scripted fake chat model, but that is not the
+same as having been proven against a real API call. Treat it as
+unverified until you run it with a key. The offline deterministic path
+is fully tested and is what every example below actually exercises.
+
+What was generated:
+- `src/dsa/agent/tools.py`: 5 thin, bounded wrappers over existing
+  `FrameIndex`/`EntityTracker` methods — `query_events`, `count_by_label`,
+  `get_alerts`, `get_entity_history`, `summarize_day`. Every result caps
+  at `max_tool_results` and reports `{"count", "truncated"}`.
+  `query_events`/`get_alerts` auto-split a day-wrapping window (e.g.
+  "last night" = 22:00:00..05:00:00) into two sub-queries and merge them
+  — `FrameIndex.query_by_object`'s plain `timestamp >= ? AND timestamp <=
+  ?` can't express a wrap on its own. `query_events` also resolves each
+  result row to a persistent vehicle's Context Memory `entity_id` when
+  possible (exact color/make/model match), `None` for persons/
+  unidentified vehicles.
+- `src/dsa/agent/config.py`: loaders for the two new config files below,
+  plus three tiny re-reads of single values other parts' config files
+  already own (alert_rules.yaml's `night_window`, memory.yaml's
+  `leaving_activity`, vocab.yaml's zone/vehicle/person/activity terms) —
+  same pattern every config loader in this project already uses, not a
+  new shared abstraction.
+- `src/dsa/agent/offline.py`: rule-based intent routing (summary > alerts
+  > count > history > events > fallback, by keyword against
+  `config/agent_intents.yaml`) + deterministic answer formatting, no
+  network, no LangChain import at all. `ConversationState` tracks the set
+  of entity ids the last query resolved to, for follow-up pronoun
+  resolution.
+- `src/dsa/agent/online.py`: `langchain.agents.create_agent` +
+  `ChatAnthropic`, the 5 tools wrapped as `@tool`-decorated closures
+  returning JSON strings, `prompts/agent_system.md` as the system prompt.
+  Mechanical grounding check: extracts every timestamp/frame_id actually
+  present in this turn's tool results and flags the final answer if it
+  cites one that isn't.
+- `src/dsa/agent/agent.py`: the public `Agent` class — `.ask()`,
+  `.summarize()` — picks offline unless a key is set *and* online
+  construction succeeds; catches any construction failure and falls back
+  to offline with `warnings.warn(...)`, never a crash.
+- `config/agent.yaml` (model/temperature/max_tokens/max_tool_results/
+  max_history_turns) and `config/agent_intents.yaml` (intent keywords,
+  pronouns, suspicious-activity list, time phrases) — new, nothing
+  hardcoded in Python.
+- `prompts/agent_system.md`: new, versioned (header + changelog, same
+  convention as this file).
+- `src/dsa/cli.py`: `dsa ask`, `dsa chat`, `dsa summarize`, each with an
+  `--offline` flag to force the deterministic path regardless of
+  environment.
+- `src/dsa/memory/context.py`: two small new public accessors,
+  `episode_digest()`/`episode_zone_counts()` — `summarize_day()` needed
+  structured access to these, and reaching into `EntityTracker`'s
+  underscore-prefixed internals from another package would have broken
+  encapsulation for no good reason.
+- `requirements.txt`: pinned `langchain==1.5.2`, `langchain-anthropic==1.7.12`,
+  `langchain-core==1.8.4` (previously unpinned) — these were already
+  installed in `.venv` from Part 0; pinning just records what's actually
+  there, no new install.
+
+**Design decisions and real bugs found by actually running this (per
+your review requests):**
+- **LangChain's agent API moved.** Checked interactively before writing
+  any code: `langchain==1.5.2` only exposes `langchain.agents.create_agent`
+  (a thin wrapper around a LangGraph `create_react_agent`-style tool-
+  calling loop) — the pre-1.0 `create_tool_calling_agent`/`AgentExecutor`
+  API your review flagged as having "moved in recent versions" no longer
+  exists at all in this version. Pinned all three packages to what's
+  actually installed so this can't silently drift again.
+- **Testing the loop without a key**: `FakeMessagesListChatModel` doesn't
+  implement `bind_tools` by default, so `create_agent` fails wiring tools
+  to it (`NotImplementedError`) — confirmed by trying it directly.
+  `tests/test_agent_online.py`'s `ScriptedFakeChatModel` is a 2-line
+  subclass overriding `bind_tools` to return `self`; validated the whole
+  tool-call → `ToolMessage` → final-answer loop interactively before
+  writing the test suite against it.
+- **A real cross-thread SQLite bug, not anticipated in the plan.**
+  LangGraph's tool-calling node runs even a single synchronous tool call
+  through a `ThreadPoolExecutor` worker thread. The first online test run
+  failed with `sqlite3.ProgrammingError: SQLite objects created in a
+  thread can only be used in that same thread`. Fixed with
+  `check_same_thread=False` in `FrameIndex.__init__`, documented inline
+  as safe here specifically because nothing in this project writes
+  concurrently (see `docs/ARCHITECTURE.md`).
+- **A real attribute-access bug caught by the first `get_entity_history`
+  test run**: `tools.py` initially read `d.color`/`d.make`/`d.model`/
+  `d.activity` directly off a `Detection` — but `Detection` only has
+  `label`/`attributes: dict[str, str]`/`zone`; those four are keys inside
+  `attributes`, not top-level fields. Fixed to `d.attributes.get(...)`.
+- **Time-windowed "suspicious activity" is its own formatter, not
+  `summarize_day()` filtered after the fact.** "Any suspicious activity
+  last night?" calls `get_alerts`+`query_events` scoped to the night
+  window and a fixed `suspicious_activities` list
+  (loitering/trespassing/idling — deliberately excluding benign
+  activities like walking/parked/entering), not the unscoped full-day
+  summary. This is what makes the 12:10 daytime loiterer excluded by
+  construction (outside the time window), not a special case.
+- **Ambiguous multi-entity follow-up: answer for all, don't ask.** Per
+  your instruction, when a remembered query resolved to more than one
+  entity (e.g. "show all vehicle events" matches the F150, the white van,
+  *and* the unidentified vehicle), a later "it" answers `get_entity_history`
+  for every remembered id rather than guessing one or refusing — tested
+  directly (`test_followup_ambiguous_multiple_entities_answers_for_all`).
+  A remembered query that resolved to *no* stable identity at all (all
+  persons/unidentified vehicles) gets an honest "no stable identity to
+  resolve 'it' to" answer instead
+  (`test_followup_person_has_no_stable_identity_honest_answer`).
+
+Real pytest output (`.venv`, `-v -s`, full suite):
+```
+collected 231 items
+... 230 passed, 1 skipped ...
+230 passed, 1 skipped in 14.13s
+```
+The 1 skip is the pre-existing PATH-related `test_dsa_console_script_runs_end_to_end`
+from Part 7 (not new, not a regression). 47 of the 230 passing tests are
+new this part, across `tests/test_agent_tools.py`, `tests/test_agent_offline.py`,
+`tests/test_agent_online.py`, and `tests/test_cli_agent.py` — the rest are
+the unchanged Part 2–7 suite, confirming no regression.
+
+Real CLI output (offline path — no `ANTHROPIC_API_KEY` in this
+environment; `dsa run data/scenarios/night_patrol.json --db out/run.db
+--overwrite` run first):
+
+`dsa summarize --db out/run.db --offline` (real output, one paragraph —
+wrapped below only by the terminal's column width, no literal newlines):
+```
+Vehicles observed: Blue Ford F150 (2 visit(s) to Garage); White van (1 visit(s) to Loading Dock). Notable episodes: Person loitering in Main Gate from 00:01:00 to 00:04:00; Person walking in Main Gate from 02:00:00 to 02:00:00; Person trespassing in Restricted Zone from 03:00:00 to 03:00:00; Person walking in Main Gate from 12:10:00 to 12:13:00; Unidentified vehicle idling in Main Gate from 23:10:00 to 23:10:00. 6 alert(s) were raised, including: [WARNING] Person loitering at Main Gate since 00:01:00 (00:02:00); [CRITICAL] Person in restricted zone: Restricted Zone (03:00:00); [INFO] Blue Ford F150 entered Garage (visit 2 today) (16:30:00); [WARNING] Drone battery warning: 18.0% at Front Yard (18:30:00); [CRITICAL] Drone battery critical: 8.0% at East Perimeter (22:00:00) and more.
+```
+
+`dsa ask --db out/run.db --offline "Any suspicious activity last night?"`
+(real output — note this is 4 alerts, not the 3 I'd mentally predicted
+before running it: the unknown-vehicle alert at 23:10:00 also falls
+inside the 22:00:00–23:59:59 half of the wrapping window, which I'd
+forgotten when sketching the expected answer by hand — exactly the kind
+of thing CLAUDE.md's "never claim something works without running it"
+rule is for):
+```
+Between 22:00:00 and 05:00:00: 4 alert(s) were raised: [WARNING] Person loitering at Main Gate since 00:01:00 (00:02:00, frame 3); [CRITICAL] Person in restricted zone: Restricted Zone (03:00:00, frame 12); [CRITICAL] Drone battery critical: 8.0% at East Perimeter (22:00:00, frame 57); [WARNING] Unidentified vehicle detected at Main Gate after hours (23:10:00, frame 60). Notable activity: person loitering at Main Gate (00:01:00, frame 2); person loitering at Main Gate (00:02:00, frame 3); person loitering at Main Gate (00:03:00, frame 4); person loitering at Main Gate (00:04:00, frame 5); person trespassing at Restricted Zone (03:00:00, frame 12); vehicle idling at Main Gate (23:10:00, frame 60).
+```
+(The 12:10 daytime loiterer is correctly absent — it falls outside the
+22:00:00–05:00:00 window.)
+
+`dsa chat --db out/run.db --offline` (scripted session: `show all truck
+events` → `when did it leave?` → `exit`):
+```
+dsa chat -- type 'exit' or 'quit' to leave.
+> Found 4 matching event(s): Blue Ford F150 entering at Garage, 12:00:00 (frame 30); Blue Ford F150 parked at Garage, 12:01:00 (frame 31); Blue Ford F150 leaving at Garage, 12:02:00 (frame 32); Blue Ford F150 entering at Garage, 16:30:00 (frame 46).
+> Blue Ford F150 left Garage at 12:02:00 (frame 32).
+```
+The second answer correctly resolves "it" to the F150 from the first
+turn's results and cites the real leaving sighting (frame 32, 12:02:00) —
+the concrete proof of the follow-up-resolution requirement. (First real
+run of this showed "blue Ford F150" lowercase — `_describe_row`'s color
+wasn't capitalized like `TrackedEntity.description()`'s is. Fixed and
+re-run for the output above; full suite re-confirmed at 230 passed, 1
+skipped after the fix.)
+
+Review / customize:
+- `claude-haiku-5-5` (the `config/agent.yaml` default model) is **not
+  verified against a real Anthropic account** — confirm it's a model
+  your account can actually call before relying on the online path at
+  all.
+- The online path's grounding check only catches citations of a
+  timestamp/frame id *not present* in this turn's tool results — it
+  can't catch a model that paraphrases a real fact incorrectly (e.g.
+  mangling a real message's meaning while still citing a real frame/
+  time). That's a narrower guarantee than "never wrong," by design — a
+  stronger check would need semantic verification this part doesn't
+  attempt.
+- The ambiguous-multi-entity "answer for all" behavior could get verbose
+  if a query ever resolved to many entities (not a concern at this
+  project's data scale, but worth revisiting before a larger deployment).
+- Mixed-results follow-up (a remembered query matched *both* some
+  vehicles with stable identity *and* some persons without) currently
+  just answers for the resolved vehicles and silently drops the "there
+  were also unidentified persons" caveat — a known, minor gap, not
+  silently glossed over here.
+- `config/agent_intents.yaml`'s fixed time-of-day phrases
+  ("this afternoon" = 12:00–17:00, etc.) are common-sense proposals, not
+  derived from any stated requirement.
+
+Assignment requirements/metrics satisfied (per `docs/ASSIGNMENT.md`):
+- Bonus requirement ("Video summarization feature and follow-up question
+  capabilities") — `dsa summarize`/`summarize_day()` is the video
+  summary; the chat follow-up test above is the follow-up-question
+  capability, both working end to end through the CLI.
+- "Private GitHub Repo: Include ... LangChain agent code" — `src/dsa/agent/`
+  is that code; its online half is honestly flagged as unverified rather
+  than silently assumed working.
+- Core Requirement 5 (QA & Testing) — tool-level tests against real
+  pipeline output, 8–10 example-question tests, a dedicated follow-up-
+  resolution test, empty-result/unknown-entity/person-identity honesty
+  tests, a genuine (scripted, not mocked-away) tool-calling-loop test for
+  the online wiring, and a hard guarantee (autouse fixture) that no test
+  in this part can reach a real LLM.
+- Contributes to "Correctness & Model Performance" (the grounding check
+  and the honesty tests are the actual evidence that answers don't
+  fabricate) and "Reasoning & Scalability" (the bounded-tool-result
+  design, and the day-wrapping-window merge needed for "last night" to
+  work at all).
+
+### Addendum — 4 post-review fixes (2026-11-26)
+
+What was generated/fixed:
+1. **Unknown object nouns no longer fall through to an unfiltered query.**
+   "show the helicopter events" previously returned all 16 detections in
+   the index, because "helicopter" isn't in `vocab.yaml` so no `label`
+   slot was extracted, and the code then called `query_events` with
+   every filter `None`. New `_attempted_label`/`_format_unrecognized_object`
+   in `offline.py`: an "events"-classified question with zero recognized
+   slots now either names the unrecognized word honestly ("No helicopter
+   events found; I don't recognize that object. Known objects: ...") or,
+   if no content word at all was named ("show events"), asks which
+   object/zone/time was meant — in both cases without calling any tool.
+   Scoped specifically to `intent == "events"` so genuine gibberish
+   (no intent keyword matched either) still gets the existing generic
+   fallback message, not this more specific one.
+2. **`_describe_row` now reuses `TrackedEntity.description()` instead of
+   a second, buggy copy of its fallback logic.** The prior version
+   printed "White delivering at Loading Dock" for the 12:45 van —
+   dropping "van" — because it checked "is `parts` non-empty" (true as
+   soon as *color alone* is present) instead of "is make or model
+   present" before deciding whether to fall back to `vehicle_type`.
+   Fixed by building a throwaway `TrackedEntity` from the row and calling
+   its real `.description()`, so this can't drift from the pipeline's
+   own log line or `summary_text()` again.
+3. **Security vs. system (drone-health) alerts, via a new
+   `rule_categories` mapping in `config/alert_rules.yaml`** (keyed by the
+   literal `Alert.rule` string, e.g. `low_battery: system`, everything
+   else `security` — read by new `src/dsa/agent/config.py:
+   load_alert_categories()`, not consulted by `AlertEngine` itself). Both
+   `_format_windowed_suspicious_activity` (the "last night" answer) and
+   `format_day_summary` (`dsa summarize`) now report security alerts and
+   battery alerts in separate sentences ("N security alert(s) were
+   raised: ..." / "System: [CRITICAL] Drone battery critical: ...")
+   instead of one undifferentiated list.
+4. **Consecutive same-entity/activity/zone detections collapse into a
+   range.** New `_collapse_ranges`/`_format_event_rows` in `offline.py`,
+   shared by `_format_events` and the windowed-summary's "Notable
+   activity" section: the midnight loiterer's 4 separate frame-by-frame
+   sightings now read as one line, `"Person loitering at Main Gate
+   00:01:00-00:04:00, frames 2-5"`, not four nearly-identical lines. Only
+   collapses when frame ids are *literally consecutive* and description/
+   activity/zone all match — the F150's 4 sightings (entering/parked/
+   leaving/entering, non-matching activities) correctly stay separate.
+
+Real pytest output (`.venv`, full suite):
+```
+239 passed, 1 skipped in 12.09s
+```
+Same single pre-existing PATH-related skip as before (not new, not a
+regression). 9 new tests this round, all in `tests/test_agent_offline.py`/
+`tests/test_agent_tools.py`; every previously-passing test (including the
+ones these fixes directly touch, like the truck/van/follow-up tests)
+still passes unchanged.
+
+Real CLI output (`--offline`, same `out/run.db` as before):
+```
+$ dsa ask --db out/run.db --offline "show the helicopter events"
+No helicopter events found; I don't recognize that object. Known objects: car, figure, guy, individual, man, person, pickup, sedan, someone, truck, van, vehicle, woman.
+
+$ dsa ask --db out/run.db --offline "show all dragon events"
+No dragon events found; I don't recognize that object. Known objects: car, figure, guy, individual, man, person, pickup, sedan, someone, truck, van, vehicle, woman.
+
+$ dsa ask --db out/run.db --offline "show events"
+No filter recognized for that question -- which object, zone, or time range did you mean?
+
+$ dsa ask --db out/run.db --offline "show all truck events"
+Found 4 matching event(s): Blue Ford F150 entering at Garage, 12:00:00 (frame 30); Blue Ford F150 parked at Garage, 12:01:00 (frame 31); Blue Ford F150 leaving at Garage, 12:02:00 (frame 32); Blue Ford F150 entering at Garage, 16:30:00 (frame 46).
+
+$ dsa ask --db out/run.db --offline "show the van events"
+Found 1 matching event(s): White van delivering at Loading Dock, 12:45:00 (frame 38).
+
+$ dsa ask --db out/run.db --offline "Any suspicious activity last night?"
+Between 22:00:00 and 05:00:00: 3 security alert(s) were raised: [WARNING] Person loitering at Main Gate since 00:01:00 (00:02:00, frame 3); [CRITICAL] Person in restricted zone: Restricted Zone (03:00:00, frame 12); [WARNING] Unidentified vehicle detected at Main Gate after hours (23:10:00, frame 60). Notable activity: Person loitering at Main Gate 00:01:00-00:04:00, frames 2-5; Person trespassing at Restricted Zone, 03:00:00 (frame 12); Unidentified vehicle idling at Main Gate, 23:10:00 (frame 60). System: [CRITICAL] Drone battery critical: 8.0% at East Perimeter (22:00:00, frame 57).
+```
+The suspicious-activity answer now visibly separates the 3 "security
+alert(s)" from the 1 "System:" (battery) alert, and the midnight
+loiterer's frames collapse to one `00:01:00-00:04:00, frames 2-5` range
+in the "Notable activity" sentence — both exactly as requested.
+
+Review / customize:
+- `_attempted_label`'s stopword list and "pick the first non-stopword
+  word" heuristic is simple on purpose — it won't always pick the
+  *intended* noun in a more complex sentence (e.g. a question with two
+  unrecognized nouns), but every case in this project's actual test
+  questions has exactly one.
+- `rule_categories` defaults an unrecognized rule string to `"security"`
+  (`categories.get(rule, "security")`) rather than erroring, so a future
+  new alert rule that forgets to add itself to this mapping fails safe
+  (shown as a security alert) rather than silently vanishing from either
+  bucket — worth revisiting if "system" alerts grow beyond just battery.
+- The online path's `summarize_day` tool result still hands the LLM one
+  undifferentiated `alerts` list with no category field — the security/
+  system separation above is offline-only. Not fixed here since it would
+  mean either changing the tool's JSON shape (affecting the untested
+  online path) or adding prompt instructions I can't verify against a
+  real model; flagging it rather than guessing at a fix.
