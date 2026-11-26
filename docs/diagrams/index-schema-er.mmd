@@ -1,0 +1,95 @@
+%% Frame index schema (SQLite + FTS5) -- ER diagram
+%% Source of truth: src/dsa/index/frame_index.py _SCHEMA_SQL (current,
+%% post-Part-10 fix: recent_alerts.entity_id has NO foreign key, matching
+%% events.entity_id/alerts.entity_id -- see docs/ARCHITECTURE.md's
+%% "Part 10 schema fix" note).
+erDiagram
+    FRAMES {
+        int id PK
+        text timestamp
+        text location
+        real lat
+        real lon
+        real altitude
+        real battery
+        text description
+    }
+    FRAMES_FTS {
+        text content
+    }
+    DETECTIONS {
+        int id PK
+        int frame_id FK
+        text timestamp
+        text label
+        text color
+        text make
+        text model
+        text vehicle_type
+        text activity
+        text identity
+        text zone
+    }
+    ENTITIES {
+        int id PK
+        text label
+        text color
+        text make
+        text model
+        text vehicle_type
+        text first_seen
+        text last_seen
+        int occurrence_count
+        text zones_visited
+        text last_activity
+    }
+    ENTITY_VISITS {
+        int id PK
+        int entity_id FK
+        text start_ts
+        text end_ts
+    }
+    EPISODE_DIGEST {
+        int id PK
+        text description
+        text zone
+        text start_ts
+        text end_ts
+        text activity
+    }
+    EPISODE_ZONE_COUNTS {
+        text zone PK
+        int count
+    }
+    RECENT_ALERTS {
+        int id PK
+        text timestamp
+        text severity
+        text rule
+        text message
+        int frame_id "no FK (bounded buffer)"
+        int entity_id "no FK -- Part 10 fix"
+    }
+    EVENTS {
+        int id PK
+        text timestamp
+        int entity_id "no FK (periodic snapshot vs append-only)"
+        int frame_id FK
+        text message
+        text context "JSON or NULL"
+    }
+    ALERTS {
+        int id PK
+        text timestamp
+        int frame_id FK
+        int entity_id "no FK (same reasoning as events)"
+        text rule_triggered
+        text severity
+        text message
+    }
+
+    FRAMES ||--o{ DETECTIONS : "frame_id -> frames.id"
+    FRAMES ||--o| FRAMES_FTS : "rowid = frames.id (app-level, not SQL FK)"
+    FRAMES ||--o{ EVENTS : "frame_id -> frames.id"
+    FRAMES ||--o{ ALERTS : "frame_id -> frames.id"
+    ENTITIES ||--o{ ENTITY_VISITS : "entity_id -> entities.id"

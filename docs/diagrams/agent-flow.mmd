@@ -1,0 +1,39 @@
+%% Agent flow: question -> intent/tool -> bounded result -> answer
+%% Source of truth: src/dsa/agent/agent.py (offline/online decision),
+%% src/dsa/agent/offline.py (_classify_intent), src/dsa/agent/online.py
+%% (_check_grounding), src/dsa/agent/tools.py (max_tool_results),
+%% config/agent.yaml, config/agent_intents.yaml
+flowchart TD
+    Q(["User question\n(dsa ask / dsa chat)"]) --> DEC
+
+    DEC{"not force_offline AND\nANTHROPIC_API_KEY set AND\nbuild_online_agent succeeds?"}
+    DEC -->|no, or init raised| OFFLINE
+    DEC -->|yes| ONLINE
+
+    subgraph OFFLINEG["Offline path (default, fully tested, no network)"]
+        OFFLINE["classify_intent()\nfirst keyword match wins:\nsummary -> alerts -> count ->\nhistory -> events -> fallback"]
+        OFFLINE --> TOOL1{"which tool?"}
+        TOOL1 -->|summary| T_SUM["tools.summarize_day /\nget_alerts+query_events"]
+        TOOL1 -->|alerts| T_ALERT["tools.get_alerts"]
+        TOOL1 -->|count| T_COUNT["tools.count_by_label"]
+        TOOL1 -->|history| T_HIST["tools.get_entity_history"]
+        TOOL1 -->|events/fallback+slot| T_EVT["tools.query_events"]
+        T_SUM & T_ALERT & T_COUNT & T_HIST & T_EVT --> BOUND1
+        BOUND1["result = {count, truncated,\nresults[:max_tool_results]}\n(max_tool_results=20,\nconfig/agent.yaml)"]
+        BOUND1 --> TEMPLATE["deterministic template\nover tool dict fields only"]
+        TEMPLATE --> GROUNDED_T["grounded = True\n(true by construction --\nno runtime check exists\non this path)"]
+    end
+
+    subgraph ONLINEG["Online path (LangChain + ChatAnthropic, unverified without a real key)"]
+        ONLINE["LLM picks a tool itself\n(same 5 tools, no classifier)"]
+        ONLINE --> BOUND2["result = {count, truncated,\nresults[:max_tool_results]}\n(same 20-row cap, enforced\nin tools.py, not by the LLM)"]
+        BOUND2 --> COMPOSE["LLM composes the\nfinal answer text\n(max_tokens=512)"]
+        COMPOSE --> CHECK["_check_grounding(answer, tool_results)\nregex-scans every HH:MM:SS /\nframe id cited in the answer"]
+        CHECK --> CHECKDEC{"every cited timestamp/\nframe_id actually present\nin this turn's tool output?"}
+        CHECKDEC -->|yes| GROUNDED_Y["grounded = True"]
+        CHECKDEC -->|no| GROUNDED_N["grounded = False --\nappend visible warning suffix\n(citation-only check -- does NOT\nverify general factual correctness)"]
+    end
+
+    GROUNDED_T --> OUT(["AgentResponse(answer, grounded)"])
+    GROUNDED_Y --> OUT
+    GROUNDED_N --> OUT

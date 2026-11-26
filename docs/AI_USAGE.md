@@ -2279,3 +2279,127 @@ Assignment requirements/metrics satisfied (per `docs/Assignment.md`):
   hand-derived expectations on the first real run.
 - Contributes to "Documentation & Code Quality" (20%) — `docs/TESTING.md`,
   the expanded Scalability Notes, and the real coverage number.
+
+## Part 11 — README, design diagrams, and report draft (2026-11-26)
+
+Documentation-only part: no `src/`/`tests/` changes (per your explicit
+instruction, and none were needed — every documented command worked on
+the first real run, so the "minimal fix if a command doesn't work"
+allowance was never used).
+
+What was generated:
+- **`README.md`** (full rewrite): what-it-is, an assignment-mapped
+  table, Windows/Linux setup, a Quickstart with every command's **real**
+  output (see below), 7 design decisions each with its rejected
+  alternative, 4 headline results each naming its source file, honest
+  limitations, an AI-tool-impact summary, and a repo-layout tree.
+- **5 Mermaid diagrams** (`docs/diagrams/*.mmd`): system architecture,
+  per-frame data flow (sequence), alert-engine decision flow, agent flow
+  (offline/online, bounded results, the grounding check), and the index
+  schema/ER — each re-verified directly against the current code (not
+  redrawn from memory of an earlier part), embedded as `mermaid` code
+  blocks at their natural point in `docs/ARCHITECTURE.md`, and exported
+  to real SVG files via `npx @mermaid-js/mermaid-cli` — **all 5 exported
+  successfully on the first attempt**, confirming all 5 parse (per your
+  review instruction to validate export-success count before reporting
+  done; no retries were needed). One pre-existing hand-drawn diagram in
+  `docs/ARCHITECTURE.md`'s `## Pipeline` section was superseded by the
+  freshly-verified `system-architecture.mmd` rather than left duplicated
+  alongside it.
+- **`docs/REPORT.md`** (new, ~3,100 words / ~5-6 pages at a plain word
+  count, more once formatted with the tables/headers a PDF adds):
+  Problem and scope, Approach and architecture, Assumptions, Tool and
+  model choices (with real `docs/EXPERIMENTS.md` numbers), Experiments
+  and results, Scalability and benchmarks (the real 12-configuration
+  table, the FK bug and the two indexing bugs from Part 10, with their
+  measured impact), Testing and QA (94% coverage), Limitations,
+  AI-tool usage, Future work.
+
+Design decisions made in this part:
+- **The scaling-ratio wording was computed, not estimated.** Per your
+  review, I computed the exact `query_by_object` latency ratio from
+  `docs/BENCHMARKS.md`'s real numbers rather than reusing an earlier,
+  looser "15-20x worse than linear" phrasing: matched by (batch_size,
+  WAL) across all 6 pairs, the ratio ranges from **13.24x to 23.13x**
+  for a 10x increase in data (e.g. 262.72ms / 17.79ms ≈ 14.77x at
+  `batch=50, WAL=off`) — shown with the arithmetic in `docs/REPORT.md`
+  §6 and `README.md`'s Results section, not just asserted. I did not
+  force this into "slightly worse than linear" as your instruction
+  suggested framing it: the real range (up to 23x for 10x data) is more
+  than "slight," so I reported the honest computed range instead of
+  fitting the data to a preferred adjective.
+- **Every throughput figure is labeled "ingest-only pass."** Per your
+  review, `README.md`/`docs/REPORT.md` both state that reported
+  frames/s numbers come from the perf pass's ingest phase only, and name
+  the real full wall-clock time per configuration (e.g. 3.41s ingest vs.
+  ~19.0s total wall-clock at `N=10,000, batch=50, WAL=off`) so a reader
+  doesn't mistake "ingest rate" for "how long this configuration took."
+- **Verification used your three real questions**, not a placeholder:
+  "What happened last night?", "Show the truck events", "How many
+  alerts were critical?" — real `dsa ask --offline` output for all
+  three is in `README.md`'s Quickstart, pasted verbatim (see below).
+- **The rule-based 1.000/1.000 figure and every BLIP/CLIP number** are
+  labeled, every time they appear in `README.md`/`docs/REPORT.md`, with
+  their real caveats — "measured on a development-time set (n=18), not
+  a blind result" for the former, "n=9 matched labels / 42 sampled
+  frames from a single clip, exploratory" for every BLIP/CLIP figure —
+  per your explicit instruction, not just once at the top of each
+  document.
+
+Real commands run to verify `README.md` (every one pasted into the
+Quickstart verbatim, not representative text):
+```
+dsa run data/scenarios/night_patrol.json --db out/demo.db
+dsa query --db out/demo.db --from 00:00:00 --to 06:00:00
+dsa query --db out/demo.db --vehicle-type truck
+dsa query --db out/demo.db --text truck
+dsa alerts --db out/demo.db --severity critical
+dsa summary --db out/demo.db
+dsa ask --db out/demo.db "What happened last night?" --offline
+dsa ask --db out/demo.db "Show the truck events" --offline
+dsa ask --db out/demo.db "How many alerts were critical?" --offline
+dsa chat --db out/demo.db --offline   (piped: "What happened at the restricted zone?" then "exit")
+dsa summarize --db out/demo.db --offline
+npx @mermaid-js/mermaid-cli -i docs/diagrams/<each of 5>.mmd -o docs/diagrams/<each>.svg
+pytest -m "not slow"   (final confirmation; no source/test changes made, so this should be unaffected)
+```
+
+Could not verify (stated plainly, not guessed): the online `dsa ask`/
+`chat`/`summarize` path (no real `ANTHROPIC_API_KEY` in this
+environment — `README.md` says so explicitly rather than showing
+fabricated online output); anything about a real video clip beyond
+what's already measured in `docs/EXPERIMENTS.md` (not re-run for this
+documentation-only part).
+
+Review / customize:
+- `docs/REPORT.md` is a **draft** for you to rewrite in your own words
+  for the PDF deliverable, per your instruction — it's structured and
+  fully cited, not meant to be submitted verbatim.
+- The exported `docs/diagrams/*.svg` files are real, committed-ready
+  assets (not gitignored — no rule excludes them) — review their visual
+  layout; Mermaid's default auto-layout was used, not hand-tuned
+  positioning.
+- I replaced the one pre-existing diagram in `docs/ARCHITECTURE.md`'s
+  `## Pipeline` section rather than leaving two slightly-divergent
+  "system architecture" diagrams in the same document — say so if you'd
+  rather I'd kept the original and added mine as a second, clearly-
+  labeled alternative view instead.
+- The Part 10 plan-file sections that were still present from an earlier
+  planning session were superseded by this part's own context section,
+  per your explicit "ignore the old Part 10 sections" instruction — not
+  re-litigated here.
+
+Assignment requirements/metrics satisfied (per `docs/Assignment.md`):
+- Supports every Core Requirement indirectly (this part documents, maps,
+  and diagrams all of them) and directly satisfies the Submission
+  Deliverables' README/design-artifacts/report expectations.
+- Contributes to "Documentation & Code Quality" (20%) — the primary
+  metric this part targets: a rewritten README, 5 verified diagrams, and
+  a fully-cited report draft.
+- Contributes to "Reasoning & Scalability" (25%) — the report's
+  Scalability and benchmarks section restates the real findings with
+  corrected, precisely-computed scaling arithmetic.
+- Contributes to "Experimentation & Innovation" (30%) and "Correctness &
+  Model Performance" (25%) — both sections of the report cite real
+  measured numbers only, with every BLIP/CLIP figure's sample-size
+  caveat repeated at each occurrence, not stated once and forgotten.

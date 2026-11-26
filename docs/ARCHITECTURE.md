@@ -2,50 +2,59 @@
 
 ## Pipeline
 
-```mermaid
-flowchart LR
-    SIM["Simulator<br/>scenario JSON<br/>telemetry + frame text"]
-    VID["VideoFrameSource (Part 9, optional)<br/>real video via OpenCV<br/>synthetic telemetry, empty text"]
-    AN["Analyzer (default)<br/>rule/text-based"]
-    VLM["VLMAnalyzer (Part 9, optional)<br/>BLIP caption -> same rule extraction"]
-    CM["Context Memory<br/>entity tracking<br/>in-RAM + snapshot"]
-    AE["Alert Engine"]
-    EL[("Event Log")]
-    AL[("Alerts")]
-    NOTIFY["Alert Notification<br/>console / log"]
-    FI[("Frame Index<br/>SQLite + FTS5")]
-    AGENT["Agent<br/>tools.py wraps FI/CM/AE directly<br/>offline rule-based, or online LangChain"]
-    ASK["dsa ask / dsa summarize"]
-    CHAT["dsa chat<br/>(multi-turn)"]
+Source: `docs/diagrams/system-architecture.mmd` (Part 11 — re-verified
+directly against the current code, superseding an earlier hand-drawn
+version of this same diagram).
 
-    SIM -- "Frame (text already set)" --> AN
-    VID -. "Frame (empty text) + image" .-> VLM
-    VLM -. "detections, via AN internally" .-> CM
-    AN -- "detections" --> CM
-    AN -- "detections" --> EL
-    CM -- "entity events" --> EL
-    SIM -- "telemetry" --> AE
-    VID -. "telemetry (synthetic)" .-> AE
-    CM --> AE
-    AE --> AL
-    AE --> NOTIFY
-    AN -- "frame + detections" --> FI
-    SIM -- "telemetry" --> FI
-    FI --> AGENT
-    EL --> AGENT
-    AL --> AGENT
-    CM --> AGENT
-    AGENT --> ASK
-    AGENT --> CHAT
+```mermaid
+flowchart TD
+    subgraph INPUT["Frame sources (FrameSource protocol)"]
+        SIM["Simulator\n(data/scenarios/*.json,\nsorted by timestamp)"]
+        VID["VideoFrameSource\n(--video, optional,\nreal clip via OpenCV)"]
+    end
+
+    subgraph ANALYZE["Analyzer (pluggable)"]
+        RULE["RuleBasedAnalyzer\n(default, offline,\nconfig/vocab.yaml)"]
+        VLM["VLMAnalyzer\n(optional, BLIP caption\n+ RuleBasedAnalyzer\nfor structured extraction)"]
+    end
+
+    MEM["EntityTracker\n(Context Memory)\nsrc/dsa/memory/context.py"]
+    ALERT["AlertEngine\nconfig/alert_rules.yaml\nsrc/dsa/alerts/engine.py"]
+    IDX[("FrameIndex\nSQLite + FTS5\nsrc/dsa/index/frame_index.py")]
+
+    subgraph CONSUME["Consumers"]
+        CLI["dsa CLI\n(run/query/alerts/summary)"]
+        AGENT["Agent\n(ask/chat/summarize)\noffline deterministic\nor online LangChain"]
+    end
+
+    SIM --> PIPE
+    VID --> PIPE
+    PIPE["Pipeline\nsrc/dsa/pipeline.py"] --> RULE
+    PIPE --> VLM
+    RULE --> MEM
+    VLM --> MEM
+    MEM -->|events| ALERT
+    RULE -->|detections| ALERT
+    VLM -->|detections| ALERT
+    MEM -->|snapshot_to, every snapshot_every frames| IDX
+    ALERT -->|alerts| IDX
+    PIPE -->|frames + detections, every batch_size frames| IDX
+
+    IDX --> CLI
+    IDX --> AGENT
+
+    classDef optional stroke-dasharray: 4 3
+    class VID,VLM optional
 ```
 
-The `VID`/`VLM` branch (dashed, Part 9) is an optional adapter behind the
-same `Pipeline`/`Analyzer` interfaces as the default scenario-JSON/rule-
-based path — additive, not required for the core pipeline or its tests,
-and not on the default (no-VLM-deps-installed) test path at all. `VLM`
-isn't a second parser: it captions the image, then calls the exact same
-`RuleBasedAnalyzer` (`AN`) internally for the actual extraction, which is
-why it feeds `CM`/`EL`/`FI`/`AE`/`AGENT` identically to the default path.
+The dashed `VideoFrameSource`/`VLMAnalyzer` path (Part 9) is an optional
+adapter behind the same `Pipeline`/`Analyzer` interfaces as the default
+scenario-JSON/rule-based path — additive, not required for the core
+pipeline or its tests, and not on the default (no-VLM-deps-installed)
+test path at all. `VLMAnalyzer` isn't a second parser: it captions the
+image, then calls the exact same `RuleBasedAnalyzer` internally for the
+actual extraction, which is why both paths feed `EntityTracker`/
+`AlertEngine`/`FrameIndex`/`Agent` identically.
 
 ## Components
 
@@ -445,6 +454,56 @@ why it feeds `CM`/`EL`/`FI`/`AE`/`AGENT` identically to the default path.
   `summary_text()`'s "Recent alerts" section (and so `dsa summary`)
   reflects all five rules, not just repeat-vehicle-entry.
 
+  Source: `docs/diagrams/alert-engine-decision-flow.mmd` (Part 11).
+
+  ```mermaid
+  flowchart TD
+      START(["Frame + detections"]) --> R1
+
+      subgraph R1G["Rule 1: person_loitering_at_night"]
+          R1{"person, activity=loitering,\nzone present?"}
+          R1 -->|yes| R1S["increment per-zone streak"]
+          R1 -->|no| R1RESET{"streak stale (&gt;300s)\nor zone observed-but-quiet?"}
+          R1RESET -->|yes| R1Z["reset streak to 0"]
+          R1S --> R1F{"in night window 22:00-05:00\nAND streak&gt;=2\nAND not already alerted\nAND cooldown(300s) ok?"}
+          R1F -->|yes| A1["WARNING: person_loitering_at_night"]
+      end
+
+      R1F -->|no| R2
+      R1Z --> R2
+      subgraph R2G["Rule 2: person_in_restricted_zone"]
+          R2{"person, activity=trespassing\n(auto-tagged for a restricted\nzone -- see RuleBasedAnalyzer),\ncooldown(300s) ok?"}
+          R2 -->|yes| A2["CRITICAL: person_in_restricted_zone"]
+      end
+
+      R2 -->|no or fired| R3
+      subgraph R3G["Rule 3: unknown_vehicle_after_hours"]
+          R3{"in after-hours window\n22:00-05:00 AND vehicle,\nidentity=unknown,\ncooldown(300s) ok?"}
+          R3 -->|yes| A3["WARNING: unknown_vehicle_after_hours"]
+      end
+
+      R3 -->|no or fired| R4
+      subgraph R4G["Rule 4: low_battery (2 independent hysteresis tiers)"]
+          R4W{"battery &lt; 20.0% AND\nwarning tier armed?"}
+          R4W -->|yes| A4W["WARNING: low_battery\n(disarm warning tier)"]
+          R4C{"battery &lt; 10.0% AND\ncritical tier armed?"}
+          R4C -->|yes| A4C["CRITICAL: low_battery\n(disarm critical tier)"]
+          R4RE{"battery &gt; recover_above_pct\n(25.0% / 15.0%)?"}
+          R4RE -->|yes| A4RE["re-arm that tier\n(no alert)"]
+      end
+
+      A1 & A2 & A3 & A4W & A4C --> COMBINE(["alerts = evaluate() results"])
+
+      EV(["Context Memory events\n(from EntityTracker.update)"]) --> R5
+      subgraph R5G["Rule 5: repeat_vehicle_entry (separate method, no cooldown)"]
+          R5{"event_type=new_visit AND\nlabel=vehicle AND\nvisit_count&gt;=2?"}
+          R5 -->|yes| A5["INFO: repeat_vehicle_entry\n(entity_id set -- the only\nrule that sets it)"]
+      end
+
+      COMBINE --> FINAL(["frame's alerts =\nevaluate() + evaluate_entity_events()\n(rules 1-4 always precede rule 5)"])
+      A5 --> FINAL
+  ```
+
 - **Event Log.** Append-only record of everything that happened
   (`events` table), fed directly by the pipeline — Analyzer detections
   (a sighting happened) and Context Memory (entity entered/left, visit
@@ -566,7 +625,52 @@ why it feeds `CM`/`EL`/`FI`/`AE`/`AGENT` identically to the default path.
   outside that set, appending a visible `[WARNING: ...]` suffix if it
   finds one. The offline path needs no such check — it only ever embeds
   fields a tool itself returned, so it cannot cite anything ungrounded by
-  construction.
+  construction. Note the real scope of this check, precisely: it is
+  **citation-only** — it verifies every timestamp/frame_id the answer
+  states was actually present in this turn's tool output, not that the
+  rest of the answer's content (wrong zone, wrong color, wrong count) is
+  correct. Calling it a "grounding check" (the field is literally named
+  `grounded`) is accurate as a label, not as a claim that it verifies
+  general factual correctness.
+
+  Source: `docs/diagrams/agent-flow.mmd` (Part 11).
+
+  ```mermaid
+  flowchart TD
+      Q(["User question\n(dsa ask / dsa chat)"]) --> DEC
+
+      DEC{"not force_offline AND\nANTHROPIC_API_KEY set AND\nbuild_online_agent succeeds?"}
+      DEC -->|no, or init raised| OFFLINE
+      DEC -->|yes| ONLINE
+
+      subgraph OFFLINEG["Offline path (default, fully tested, no network)"]
+          OFFLINE["classify_intent()\nfirst keyword match wins:\nsummary -> alerts -> count ->\nhistory -> events -> fallback"]
+          OFFLINE --> TOOL1{"which tool?"}
+          TOOL1 -->|summary| T_SUM["tools.summarize_day /\nget_alerts+query_events"]
+          TOOL1 -->|alerts| T_ALERT["tools.get_alerts"]
+          TOOL1 -->|count| T_COUNT["tools.count_by_label"]
+          TOOL1 -->|history| T_HIST["tools.get_entity_history"]
+          TOOL1 -->|events/fallback+slot| T_EVT["tools.query_events"]
+          T_SUM & T_ALERT & T_COUNT & T_HIST & T_EVT --> BOUND1
+          BOUND1["result = {count, truncated,\nresults[:max_tool_results]}\n(max_tool_results=20,\nconfig/agent.yaml)"]
+          BOUND1 --> TEMPLATE["deterministic template\nover tool dict fields only"]
+          TEMPLATE --> GROUNDED_T["grounded = True\n(true by construction --\nno runtime check exists\non this path)"]
+      end
+
+      subgraph ONLINEG["Online path (LangChain + ChatAnthropic, unverified without a real key)"]
+          ONLINE["LLM picks a tool itself\n(same 5 tools, no classifier)"]
+          ONLINE --> BOUND2["result = {count, truncated,\nresults[:max_tool_results]}\n(same 20-row cap, enforced\nin tools.py, not by the LLM)"]
+          BOUND2 --> COMPOSE["LLM composes the\nfinal answer text\n(max_tokens=512)"]
+          COMPOSE --> CHECK["_check_grounding(answer, tool_results)\nregex-scans every HH:MM:SS /\nframe id cited in the answer"]
+          CHECK --> CHECKDEC{"every cited timestamp/\nframe_id actually present\nin this turn's tool output?"}
+          CHECKDEC -->|yes| GROUNDED_Y["grounded = True"]
+          CHECKDEC -->|no| GROUNDED_N["grounded = False --\nappend visible warning suffix\n(citation-only check -- does NOT\nverify general factual correctness)"]
+      end
+
+      GROUNDED_T --> OUT(["AgentResponse(answer, grounded)"])
+      GROUNDED_Y --> OUT
+      GROUNDED_N --> OUT
+  ```
 
   **A real concurrency fix this part needed:** LangGraph's tool-calling
   node runs each tool call — even a single synchronous one — via a
@@ -692,17 +796,160 @@ why it feeds `CM`/`EL`/`FI`/`AE`/`AGENT` identically to the default path.
 3. Detections update Context Memory: new entity, or an existing entity's
    `last_seen`/`occurrence_count`/open visit span; Context Memory writes
    its own entity event (e.g. entered/left) to `events`.
-4. In parallel, the Alert Engine evaluates rules against (a) the Context
-   Memory update and (b) the raw telemetry for tick `t`. A rule match
-   writes to `alerts` (with the triggering `frame_id`) and fires a
-   console/log Notification — the Alert Engine never writes to `events`
-   directly.
+4. The Alert Engine then evaluates, in this exact order confirmed in
+   `src/dsa/pipeline.py`: `evaluate(frame, detections)` (rules 1-4 —
+   loitering, restricted-zone, unknown-vehicle, low-battery, against the
+   raw telemetry/detections), **then** `evaluate_entity_events(events)`
+   (rule 5, repeat-vehicle-entry, against the Context Memory update) —
+   not literally in parallel, but the combined result
+   (`evaluate() + evaluate_entity_events()`) always has rules 1-4 before
+   rule 5. A rule match writes to `alerts` (with the triggering
+   `frame_id`) and fires a console/log Notification — the Alert Engine
+   never writes to `events` directly.
 5. The frame (including tick `t`'s telemetry) and its detections are
    written to `frames`/`detections` and indexed into `frames_fts`.
 6. Later, the Query API can retrieve this frame/entity/alert by time or
    object, and the Agent can answer questions or summarize over it.
 
+Source: `docs/diagrams/per-frame-data-flow.mmd` (Part 11).
+
+```mermaid
+sequenceDiagram
+    participant P as Pipeline
+    participant A as Analyzer
+    participant M as EntityTracker
+    participant E as AlertEngine
+    participant I as FrameIndex (SQLite+FTS5)
+
+    P->>A: analyze(frame)
+    A-->>P: detections[]
+
+    P->>M: update(frame, detections)
+    M-->>P: events[] (new_entity / new_visit / new_episode)
+
+    P->>E: evaluate(frame, detections)
+    Note over E: rules 1-4, fixed order:<br/>loitering -> restricted_zone -><br/>unknown_vehicle -> low_battery
+    E-->>P: alerts_a[]
+
+    P->>E: evaluate_entity_events(events)
+    Note over E: rule 5: repeat_vehicle_entry<br/>(fed by Context Memory's<br/>new_visit events only)
+    E-->>P: alerts_b[]
+
+    Note over P: alerts = alerts_a + alerts_b<br/>(rules 1-4 always precede rule 5)
+
+    P->>M: record_alerts(alerts)
+    P->>P: append to log file (human-readable)
+    P->>P: buffer (frame, detections, events, alerts)
+
+    alt every batch_size frames
+        P->>I: transaction(): add_frames + add_events + add_alerts (atomic)
+    end
+    alt every snapshot_every frames
+        P->>M: snapshot_to(index)
+        M->>I: save_entities_snapshot / save_alerts_snapshot / save_episode_digest_snapshot
+    end
+```
+
 ## Storage Schema (SQLite)
+
+Source: `docs/diagrams/index-schema-er.mmd` (Part 11 — the ER diagram
+below and the SQL that follows both reflect the current schema,
+including the Part 10 fix: no foreign key on `recent_alerts.frame_id`/
+`recent_alerts.entity_id`, matching `events.entity_id`/`alerts.entity_id`
+below).
+
+```mermaid
+erDiagram
+    FRAMES {
+        int id PK
+        text timestamp
+        text location
+        real lat
+        real lon
+        real altitude
+        real battery
+        text description
+    }
+    FRAMES_FTS {
+        text content
+    }
+    DETECTIONS {
+        int id PK
+        int frame_id FK
+        text timestamp
+        text label
+        text color
+        text make
+        text model
+        text vehicle_type
+        text activity
+        text identity
+        text zone
+    }
+    ENTITIES {
+        int id PK
+        text label
+        text color
+        text make
+        text model
+        text vehicle_type
+        text first_seen
+        text last_seen
+        int occurrence_count
+        text zones_visited
+        text last_activity
+    }
+    ENTITY_VISITS {
+        int id PK
+        int entity_id FK
+        text start_ts
+        text end_ts
+    }
+    EPISODE_DIGEST {
+        int id PK
+        text description
+        text zone
+        text start_ts
+        text end_ts
+        text activity
+    }
+    EPISODE_ZONE_COUNTS {
+        text zone PK
+        int count
+    }
+    RECENT_ALERTS {
+        int id PK
+        text timestamp
+        text severity
+        text rule
+        text message
+        int frame_id "no FK (bounded buffer)"
+        int entity_id "no FK -- Part 10 fix"
+    }
+    EVENTS {
+        int id PK
+        text timestamp
+        int entity_id "no FK (periodic snapshot vs append-only)"
+        int frame_id FK
+        text message
+        text context "JSON or NULL"
+    }
+    ALERTS {
+        int id PK
+        text timestamp
+        int frame_id FK
+        int entity_id "no FK (same reasoning as events)"
+        text rule_triggered
+        text severity
+        text message
+    }
+
+    FRAMES ||--o{ DETECTIONS : "frame_id -> frames.id"
+    FRAMES ||--o| FRAMES_FTS : "rowid = frames.id (app-level, not SQL FK)"
+    FRAMES ||--o{ EVENTS : "frame_id -> frames.id"
+    FRAMES ||--o{ ALERTS : "frame_id -> frames.id"
+    ENTITIES ||--o{ ENTITY_VISITS : "entity_id -> entities.id"
+```
 
 ```sql
 -- one row per simulated frame/tick

@@ -1,0 +1,50 @@
+%% Alert engine decision flow
+%% Source of truth: src/dsa/alerts/engine.py evaluate() (fixed order:
+%% loitering -> restricted_zone -> unknown_vehicle -> low_battery),
+%% evaluate_entity_events() (rule 5, called separately in pipeline.py),
+%% config/alert_rules.yaml for every threshold shown.
+flowchart TD
+    START(["Frame + detections"]) --> R1
+
+    subgraph R1G["Rule 1: person_loitering_at_night"]
+        R1{"person, activity=loitering,\nzone present?"}
+        R1 -->|yes| R1S["increment per-zone streak"]
+        R1 -->|no| R1RESET{"streak stale (&gt;300s)\nor zone observed-but-quiet?"}
+        R1RESET -->|yes| R1Z["reset streak to 0"]
+        R1S --> R1F{"in night window 22:00-05:00\nAND streak&gt;=2\nAND not already alerted\nAND cooldown(300s) ok?"}
+        R1F -->|yes| A1["WARNING: person_loitering_at_night"]
+    end
+
+    R1F -->|no| R2
+    R1Z --> R2
+    subgraph R2G["Rule 2: person_in_restricted_zone"]
+        R2{"person, activity=trespassing\n(auto-tagged for a restricted\nzone -- see RuleBasedAnalyzer),\ncooldown(300s) ok?"}
+        R2 -->|yes| A2["CRITICAL: person_in_restricted_zone"]
+    end
+
+    R2 -->|no or fired| R3
+    subgraph R3G["Rule 3: unknown_vehicle_after_hours"]
+        R3{"in after-hours window\n22:00-05:00 AND vehicle,\nidentity=unknown,\ncooldown(300s) ok?"}
+        R3 -->|yes| A3["WARNING: unknown_vehicle_after_hours"]
+    end
+
+    R3 -->|no or fired| R4
+    subgraph R4G["Rule 4: low_battery (2 independent hysteresis tiers)"]
+        R4W{"battery &lt; 20.0% AND\nwarning tier armed?"}
+        R4W -->|yes| A4W["WARNING: low_battery\n(disarm warning tier)"]
+        R4C{"battery &lt; 10.0% AND\ncritical tier armed?"}
+        R4C -->|yes| A4C["CRITICAL: low_battery\n(disarm critical tier)"]
+        R4RE{"battery &gt; recover_above_pct\n(25.0% / 15.0%)?"}
+        R4RE -->|yes| A4RE["re-arm that tier\n(no alert)"]
+    end
+
+    A1 & A2 & A3 & A4W & A4C --> COMBINE(["alerts = evaluate() results"])
+
+    EV(["Context Memory events\n(from EntityTracker.update)"]) --> R5
+    subgraph R5G["Rule 5: repeat_vehicle_entry (separate method, no cooldown)"]
+        R5{"event_type=new_visit AND\nlabel=vehicle AND\nvisit_count&gt;=2?"}
+        R5 -->|yes| A5["INFO: repeat_vehicle_entry\n(entity_id set -- the only\nrule that sets it)"]
+    end
+
+    COMBINE --> FINAL(["frame's alerts =\nevaluate() + evaluate_entity_events()\n(rules 1-4 always precede rule 5)"])
+    A5 --> FINAL

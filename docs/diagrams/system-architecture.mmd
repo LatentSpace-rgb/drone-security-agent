@@ -1,0 +1,43 @@
+%% System architecture -- drone-security-agent
+%% Source of truth: src/dsa/pipeline.py, src/dsa/simulator.py,
+%% src/dsa/video_source.py, src/dsa/analyzer/*, src/dsa/memory/context.py,
+%% src/dsa/alerts/engine.py, src/dsa/index/frame_index.py, src/dsa/cli.py,
+%% src/dsa/agent/*
+flowchart TD
+    subgraph INPUT["Frame sources (FrameSource protocol)"]
+        SIM["Simulator\n(data/scenarios/*.json,\nsorted by timestamp)"]
+        VID["VideoFrameSource\n(--video, optional,\nreal clip via OpenCV)"]
+    end
+
+    subgraph ANALYZE["Analyzer (pluggable)"]
+        RULE["RuleBasedAnalyzer\n(default, offline,\nconfig/vocab.yaml)"]
+        VLM["VLMAnalyzer\n(optional, BLIP caption\n+ RuleBasedAnalyzer\nfor structured extraction)"]
+    end
+
+    MEM["EntityTracker\n(Context Memory)\nsrc/dsa/memory/context.py"]
+    ALERT["AlertEngine\nconfig/alert_rules.yaml\nsrc/dsa/alerts/engine.py"]
+    IDX[("FrameIndex\nSQLite + FTS5\nsrc/dsa/index/frame_index.py")]
+
+    subgraph CONSUME["Consumers"]
+        CLI["dsa CLI\n(run/query/alerts/summary)"]
+        AGENT["Agent\n(ask/chat/summarize)\noffline deterministic\nor online LangChain"]
+    end
+
+    SIM --> PIPE
+    VID --> PIPE
+    PIPE["Pipeline\nsrc/dsa/pipeline.py"] --> RULE
+    PIPE --> VLM
+    RULE --> MEM
+    VLM --> MEM
+    MEM -->|events| ALERT
+    RULE -->|detections| ALERT
+    VLM -->|detections| ALERT
+    MEM -->|snapshot_to, every snapshot_every frames| IDX
+    ALERT -->|alerts| IDX
+    PIPE -->|frames + detections, every batch_size frames| IDX
+
+    IDX --> CLI
+    IDX --> AGENT
+
+    classDef optional stroke-dasharray: 4 3
+    class VID,VLM optional

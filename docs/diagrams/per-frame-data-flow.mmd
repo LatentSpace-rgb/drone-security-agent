@@ -1,0 +1,38 @@
+%% Per-frame data flow -- one tick of Pipeline.frames()
+%% Source of truth: src/dsa/pipeline.py lines ~220-250 (real call order:
+%% detections = analyzer.analyze(frame); events = tracker.update(frame, detections);
+%% alerts = engine.evaluate(frame, detections) + engine.evaluate_entity_events(events))
+sequenceDiagram
+    participant P as Pipeline
+    participant A as Analyzer
+    participant M as EntityTracker
+    participant E as AlertEngine
+    participant I as FrameIndex (SQLite+FTS5)
+
+    P->>A: analyze(frame)
+    A-->>P: detections[]
+
+    P->>M: update(frame, detections)
+    M-->>P: events[] (new_entity / new_visit / new_episode)
+
+    P->>E: evaluate(frame, detections)
+    Note over E: rules 1-4, fixed order:<br/>loitering -> restricted_zone -><br/>unknown_vehicle -> low_battery
+    E-->>P: alerts_a[]
+
+    P->>E: evaluate_entity_events(events)
+    Note over E: rule 5: repeat_vehicle_entry<br/>(fed by Context Memory's<br/>new_visit events only)
+    E-->>P: alerts_b[]
+
+    Note over P: alerts = alerts_a + alerts_b<br/>(rules 1-4 always precede rule 5)
+
+    P->>M: record_alerts(alerts)
+    P->>P: append to log file (human-readable)
+    P->>P: buffer (frame, detections, events, alerts)
+
+    alt every batch_size frames
+        P->>I: transaction(): add_frames + add_events + add_alerts (atomic)
+    end
+    alt every snapshot_every frames
+        P->>M: snapshot_to(index)
+        M->>I: save_entities_snapshot / save_alerts_snapshot / save_episode_digest_snapshot
+    end
