@@ -1,0 +1,29 @@
+# Context Memory configuration (Part 6). All thresholds/windows used by
+# src/dsa/memory/context.py live here -- nothing is hardcoded in Python,
+# per CLAUDE.md.
+
+# A gap longer than this (minutes) between sightings of the same entity
+# starts a new visit -- UNLESS the entity's last known activity was not
+# "leaving" (still presumed present), in which case a later sighting
+# extends the current visit regardless of how long the gap was. See
+# docs/ARCHITECTURE.md's "state-aware visits" note.
+visit_gap_minutes: 5.0
+
+# The vehicle_activities value (from config/vocab.yaml) that marks an
+# entity as having departed. Any other activity (or none recorded yet) is
+# treated as "still present".
+leaving_activity: leaving
+
+# Bounded rolling-window sizes (see docs/ARCHITECTURE.md's bounded-memory
+# note) -- these do not grow with the number of frames processed.
+recent_events_window: 200
+recent_alerts_window: 50
+
+# Standalone/unidentifiable entities (person episodes, unidentified
+# vehicles) never merge across a gap, so a long steady stream of
+# never-repeating sightings would otherwise grow this store unboundedly.
+# They are evicted once inactive past max_inactive_hours, and the count is
+# hard-capped at max_standalone_entities regardless of inactivity.
+eviction:
+  max_inactive_hours: 2.0
+  max_standalone_entities: 500

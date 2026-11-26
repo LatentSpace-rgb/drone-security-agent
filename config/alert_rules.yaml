@@ -45,3 +45,11 @@ low_battery:
       threshold_pct: 10.0
       recover_above_pct: 15.0
       severity: critical
+
+# Rule 5 (Part 6): fed by Context Memory's new_visit events (see
+# src/dsa/memory/context.py), not directly by (frame, detections) --
+# AlertEngine.evaluate_entity_events(events). No cooldown here: each
+# new_visit event already represents one distinct real recurrence.
+repeat_vehicle_entry:
+  min_visits: 2
+  severity: info

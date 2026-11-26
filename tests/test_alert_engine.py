@@ -14,7 +14,7 @@ import yaml
 
 from dsa.alerts import AlertConfigError, AlertEngine
 from dsa.analyzer import RuleBasedAnalyzer
-from dsa.models import Alert, Detection, Frame, Telemetry
+from dsa.models import Alert, Detection, Event, Frame, Telemetry
 from dsa.simulator import Simulator
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -235,6 +235,55 @@ def test_cooldown_handles_day_wrap_without_negative_delta() -> None:
     assert len(a3) == 1  # cooldown has elapsed
 
 
+# -- rule 5: repeat vehicle entry (Part 6, fed by Context Memory events) ----
+
+
+def _new_visit_event(visit_count: int) -> Event:
+    return Event(
+        timestamp="10:00:00",
+        frame_id=7,
+        message=f"Blue Ford F150 entered Garage (visit {visit_count} today)",
+        entity_id=1,
+        context={"event_type": "new_visit", "label": "vehicle", "entity_id": "1", "visit_count": str(visit_count)},
+    )
+
+
+def test_evaluate_entity_events_below_threshold_no_alert() -> None:
+    engine = AlertEngine()
+    assert engine.evaluate_entity_events([_new_visit_event(1)]) == []
+
+
+def test_evaluate_entity_events_at_threshold_fires_info_alert() -> None:
+    engine = AlertEngine()
+    alerts = engine.evaluate_entity_events([_new_visit_event(2)])
+    assert len(alerts) == 1
+    assert alerts[0].severity == "info"
+    assert alerts[0].rule == "repeat_vehicle_entry"
+    assert alerts[0].message == "Blue Ford F150 entered Garage (visit 2 today)"
+    assert alerts[0].frame_id == 7
+    assert alerts[0].timestamp == "10:00:00"
+    assert alerts[0].entity_id == 1  # carried through from the triggering Event
+
+
+def test_evaluate_entity_events_ignores_non_new_visit_and_non_vehicle_events() -> None:
+    engine = AlertEngine()
+    new_entity = Event(
+        timestamp="10:00:00",
+        frame_id=1,
+        message="New entity observed: Blue Ford F150 at Garage",
+        entity_id=1,
+        context={"event_type": "new_entity", "label": "vehicle", "entity_id": "1", "visit_count": "1"},
+    )
+    person_visit = Event(
+        timestamp="10:00:00",
+        frame_id=1,
+        message="irrelevant",
+        entity_id=2,
+        context={"event_type": "new_visit", "label": "person", "entity_id": "2", "visit_count": "5"},
+    )
+    assert engine.evaluate_entity_events([new_entity, person_visit]) == []
+
+
 # -- config: reload, malformed, default path ---------------------------------
 
 
@@ -283,6 +332,15 @@ def test_malformed_config_not_a_mapping_raises(tmp_path: Path) -> None:
     rules_path = tmp_path / "alert_rules.yaml"
     rules_path.write_text("- just\n- a\n- list\n", encoding="utf-8")
     with pytest.raises(AlertConfigError, match="must be a mapping"):
+        AlertEngine(rules_path=rules_path)
+
+
+def test_malformed_config_missing_repeat_vehicle_entry_raises(tmp_path: Path) -> None:
+    rules = yaml.safe_load(DEFAULT_RULES_PATH.read_text(encoding="utf-8"))
+    del rules["repeat_vehicle_entry"]
+    rules_path = tmp_path / "alert_rules.yaml"
+    rules_path.write_text(yaml.safe_dump(rules), encoding="utf-8")
+    with pytest.raises(AlertConfigError, match="missing required key"):
         AlertEngine(rules_path=rules_path)
 
 

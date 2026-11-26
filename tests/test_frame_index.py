@@ -160,6 +160,104 @@ def test_full_night_patrol_integration_counts() -> None:
     assert idx.count_by_label().get("vehicle", 0) >= 4
 
 
+# -- entities/entity_visits snapshot (Part 6, Context Memory) ---------------
+
+
+def test_entities_snapshot_round_trip() -> None:
+    idx = FrameIndex()
+    entities = [
+        {
+            "id": 1,
+            "label": "vehicle",
+            "color": "blue",
+            "make": "Ford",
+            "model": "F150",
+            "first_seen": "12:00:00",
+            "last_seen": "16:30:00",
+            "occurrence_count": 2,
+            "zones_visited": "Garage",
+            "last_activity": "entering",
+        }
+    ]
+    visits = [
+        {"id": 1, "entity_id": 1, "start_ts": "12:00:00", "end_ts": "12:02:00"},
+        {"id": 2, "entity_id": 1, "start_ts": "16:30:00", "end_ts": "16:30:00"},
+    ]
+    idx.save_entities_snapshot(entities, visits)
+    loaded_entities, loaded_visits = idx.load_entities_snapshot()
+    assert loaded_entities[0]["model"] == "F150"
+    assert loaded_entities[0]["zones_visited"] == "Garage"
+    assert [v["start_ts"] for v in loaded_visits] == ["12:00:00", "16:30:00"]
+
+
+def test_entities_snapshot_replaces_not_appends() -> None:
+    idx = FrameIndex()
+    idx.save_entities_snapshot(
+        [{"id": 1, "label": "vehicle", "first_seen": "00:00:00", "last_seen": "00:00:00", "occurrence_count": 1}],
+        [],
+    )
+    idx.save_entities_snapshot(
+        [{"id": 5, "label": "person", "first_seen": "01:00:00", "last_seen": "01:00:00", "occurrence_count": 1}],
+        [],
+    )
+    loaded_entities, _ = idx.load_entities_snapshot()
+    assert [e["id"] for e in loaded_entities] == [5]
+
+
+def test_empty_snapshot_round_trip() -> None:
+    idx = FrameIndex()
+    assert idx.load_entities_snapshot() == ([], [])
+
+
+def test_alerts_snapshot_round_trip() -> None:
+    idx = FrameIndex()
+    idx.save_entities_snapshot(
+        [{"id": 1, "label": "vehicle", "first_seen": "12:00:00", "last_seen": "16:30:00", "occurrence_count": 2}], []
+    )
+    alerts = [
+        {
+            "id": 1,
+            "timestamp": "16:30:00",
+            "severity": "info",
+            "rule": "repeat_vehicle_entry",
+            "message": "Blue Ford F150 entered Garage (visit 2 today)",
+            "frame_id": 46,
+            "entity_id": 1,
+        },
+        {
+            "id": 2,
+            "timestamp": "18:30:00",
+            "severity": "warning",
+            "rule": "low_battery",
+            "message": "Drone battery warning: 18.0% at Front Yard",
+            "frame_id": 50,
+            "entity_id": None,
+        },
+    ]
+    idx.save_alerts_snapshot(alerts)
+    loaded = idx.load_alerts_snapshot()
+    assert [a["rule"] for a in loaded] == ["repeat_vehicle_entry", "low_battery"]
+    assert loaded[0]["entity_id"] == 1
+    assert loaded[1]["entity_id"] is None
+
+
+def test_alerts_snapshot_replaces_not_appends() -> None:
+    idx = FrameIndex()
+    idx.save_alerts_snapshot(
+        [{"id": 1, "timestamp": "00:00:00", "severity": "info", "rule": "x", "message": "m", "frame_id": 1, "entity_id": None}]
+    )
+    idx.save_alerts_snapshot(
+        [{"id": 9, "timestamp": "01:00:00", "severity": "info", "rule": "y", "message": "n", "frame_id": 2, "entity_id": None}]
+    )
+    loaded = idx.load_alerts_snapshot()
+    assert [a["id"] for a in loaded] == [9]
+
+
+def test_empty_alerts_snapshot_round_trip() -> None:
+    idx = FrameIndex()
+    assert idx.load_alerts_snapshot() == []
+
+
 # -- 10k-frame timing ---------------------------------------------------------
 
 

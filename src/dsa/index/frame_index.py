@@ -48,7 +48,10 @@ CREATE TABLE IF NOT EXISTS detections (
 CREATE INDEX IF NOT EXISTS idx_detections_timestamp ON detections(timestamp);
 CREATE INDEX IF NOT EXISTS idx_detections_label ON detections(label);
 
--- Created now, filled by a later part (Context Memory).
+-- Filled by Context Memory (Part 6, src/dsa/memory/context.py).
+-- zones_visited/last_activity are additive beyond the Part 1 design (see
+-- docs/ARCHITECTURE.md), the same precedent as detections.identity/
+-- vehicle_type added in Part 3/4.
 CREATE TABLE IF NOT EXISTS entities (
     id               INTEGER PRIMARY KEY AUTOINCREMENT,
     label            TEXT NOT NULL,
@@ -57,7 +60,9 @@ CREATE TABLE IF NOT EXISTS entities (
     model            TEXT,
     first_seen       TEXT NOT NULL,
     last_seen        TEXT NOT NULL,
-    occurrence_count INTEGER NOT NULL DEFAULT 0
+    occurrence_count INTEGER NOT NULL DEFAULT 0,
+    zones_visited    TEXT,            -- comma-joined zone names
+    last_activity    TEXT             -- last known vehicle_activities value, drives visit continuation
 );
 
 CREATE TABLE IF NOT EXISTS entity_visits (
@@ -65,6 +70,22 @@ CREATE TABLE IF NOT EXISTS entity_visits (
     entity_id  INTEGER NOT NULL REFERENCES entities(id),
     start_ts   TEXT NOT NULL,
     end_ts     TEXT
+);
+
+-- Context Memory's bounded recent-alerts buffer (EntityTracker.
+-- record_alerts/_recent_alerts), snapshotted alongside entities/
+-- entity_visits so a restored tracker keeps its recent alert history too.
+-- This is NOT the durable, append-only "alerts" store described in
+-- docs/ARCHITECTURE.md's Storage Schema (that table isn't built yet) --
+-- it's a small, bounded buffer, full-replaced on every snapshot.
+CREATE TABLE IF NOT EXISTS recent_alerts (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp  TEXT NOT NULL,
+    severity   TEXT NOT NULL,
+    rule       TEXT NOT NULL,
+    message    TEXT NOT NULL,
+    frame_id   INTEGER NOT NULL,
+    entity_id  INTEGER REFERENCES entities(id)
 );
 """
 
@@ -265,6 +286,78 @@ class FrameIndex:
     def count_by_label(self) -> dict[str, int]:
         rows = self._conn.execute("SELECT label, COUNT(*) AS n FROM detections GROUP BY label").fetchall()
         return {row["label"]: row["n"] for row in rows}
+
+    # -- entities/entity_visits snapshot (Context Memory, Part 6) ---------
+
+    def save_entities_snapshot(
+        self, entities: list[dict[str, object]], visits: list[dict[str, object]]
+    ) -> None:
+        """Replace `entities`/`entity_visits` with the given snapshot rows,
+        in one transaction. This is a full-replace snapshot (matching the
+        in-RAM + periodic-snapshot persistence model in
+        docs/ARCHITECTURE.md), not an incremental append. `id`s are
+        inserted explicitly so a restored tracker's entity_id matches the
+        id it was snapshotted with -- see EntityTracker.snapshot_to/
+        restore_from in src/dsa/memory/context.py.
+        """
+        try:
+            with self._conn:
+                self._conn.execute("DELETE FROM entity_visits")
+                self._conn.execute("DELETE FROM entities")
+                for e in entities:
+                    self._conn.execute(
+                        "INSERT INTO entities "
+                        "(id, label, color, make, model, first_seen, last_seen, "
+                        "occurrence_count, zones_visited, last_activity) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            e["id"],
+                            e["label"],
+                            e.get("color"),
+                            e.get("make"),
+                            e.get("model"),
+                            e["first_seen"],
+                            e["last_seen"],
+                            e["occurrence_count"],
+                            e.get("zones_visited"),
+                            e.get("last_activity"),
+                        ),
+                    )
+                for v in visits:
+                    self._conn.execute(
+                        "INSERT INTO entity_visits (id, entity_id, start_ts, end_ts) VALUES (?, ?, ?, ?)",
+                        (v["id"], v["entity_id"], v["start_ts"], v.get("end_ts")),
+                    )
+        except sqlite3.Error as exc:
+            raise FrameIndexError(str(exc)) from exc
+
+    def load_entities_snapshot(self) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+        """Read back the full `entities`/`entity_visits` snapshot, each row
+        as a plain dict keyed by column name (ordered by id)."""
+        entity_rows = self._conn.execute("SELECT * FROM entities ORDER BY id").fetchall()
+        visit_rows = self._conn.execute("SELECT * FROM entity_visits ORDER BY id").fetchall()
+        return [dict(row) for row in entity_rows], [dict(row) for row in visit_rows]
+
+    def save_alerts_snapshot(self, alerts: list[dict[str, object]]) -> None:
+        """Replace `recent_alerts` with the given snapshot rows (full
+        replace, one transaction) -- see EntityTracker.snapshot_to."""
+        try:
+            with self._conn:
+                self._conn.execute("DELETE FROM recent_alerts")
+                for a in alerts:
+                    self._conn.execute(
+                        "INSERT INTO recent_alerts "
+                        "(id, timestamp, severity, rule, message, frame_id, entity_id) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (a["id"], a["timestamp"], a["severity"], a["rule"], a["message"], a["frame_id"], a.get("entity_id")),
+                    )
+        except sqlite3.Error as exc:
+            raise FrameIndexError(str(exc)) from exc
+
+    def load_alerts_snapshot(self) -> list[dict[str, object]]:
+        """Read back the `recent_alerts` snapshot, ordered by id (insertion order)."""
+        rows = self._conn.execute("SELECT * FROM recent_alerts ORDER BY id").fetchall()
+        return [dict(row) for row in rows]
 
     # -- row <-> model conversion --------------------------------------------
 

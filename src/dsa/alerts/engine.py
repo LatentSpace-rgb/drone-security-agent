@@ -1,14 +1,17 @@
 """Alert Engine: evaluates declarative rules from config/alert_rules.yaml
-against a Frame and its Detections to produce Alerts.
+against a Frame and its Detections (or Context Memory events) to produce
+Alerts.
 
-Covers the four stateless/short-window rules (night loitering,
-restricted-zone trespass, unknown vehicle after hours, low-battery with
-hysteresis). The engine itself holds short-window state across successive
-`evaluate()` calls within one run (an in-progress loitering streak per
-zone, battery arm/disarm per tier, per-rule cooldown timestamps) but has no
-dependency on Context Memory or persisted entity history -- cross-session
-recurrence (e.g. "same vehicle N+ times") needs that and is deferred to
-Part 6. See docs/ARCHITECTURE.md.
+`evaluate()` covers the four stateless/short-window rules (night
+loitering, restricted-zone trespass, unknown vehicle after hours,
+low-battery with hysteresis), holding its own short-window state across
+successive calls within one run (an in-progress loitering streak per
+zone, battery arm/disarm per tier, per-rule cooldown timestamps) with no
+dependency on Context Memory. `evaluate_entity_events()` covers Rule 5
+(same vehicle entering N+ times), fed by Context Memory's `new_visit`
+events (src/dsa/memory/context.py) instead, since that rule needs
+cross-session entity identity this engine otherwise has no notion of. See
+docs/ARCHITECTURE.md.
 """
 from __future__ import annotations
 
@@ -18,7 +21,7 @@ from typing import Any
 
 import yaml
 
-from dsa.models import Alert, Detection, Frame, Severity, timestamp_to_seconds, validate_timestamp
+from dsa.models import Alert, Detection, Event, Frame, Severity, timestamp_to_seconds, validate_timestamp
 
 DEFAULT_RULES_PATH = Path(__file__).resolve().parents[3] / "config" / "alert_rules.yaml"
 
@@ -84,6 +87,9 @@ class _RulesConfig:
 
     battery_tiers: list[_BatteryTier]
 
+    repeat_vehicle_min_visits: int
+    repeat_vehicle_severity: Severity
+
 
 def _parse_window(raw: dict[str, Any]) -> _Window:
     start = raw["start"]
@@ -110,6 +116,7 @@ def _load_rules_config(path: Path) -> _RulesConfig:
         restricted = raw["restricted_zone"]
         vehicle = raw["unknown_vehicle"]
         battery = raw["low_battery"]
+        repeat_vehicle = raw["repeat_vehicle_entry"]
 
         raw_tiers = battery["tiers"]
         if not isinstance(raw_tiers, list) or not raw_tiers:
@@ -142,6 +149,8 @@ def _load_rules_config(path: Path) -> _RulesConfig:
             vehicle_cooldown_s=int(vehicle["cooldown_seconds"]),
             vehicle_severity=vehicle["severity"],
             battery_tiers=battery_tiers,
+            repeat_vehicle_min_visits=int(repeat_vehicle["min_visits"]),
+            repeat_vehicle_severity=repeat_vehicle["severity"],
         )
     except KeyError as exc:
         raise AlertConfigError(f"{path}: missing required key {exc}") from exc
@@ -348,4 +357,34 @@ class AlertEngine:
                     )
             elif battery > tier.recover_above_pct:
                 self._battery_armed[tier.name] = True
+        return alerts
+
+    # -- rule 5: same vehicle entering N+ times (Part 6) -------------------
+
+    def evaluate_entity_events(self, events: list[Event]) -> list[Alert]:
+        """Evaluate Rule 5 against Context Memory's `new_visit` events
+        (src/dsa/memory/context.py), fed separately from `evaluate()`
+        since this rule needs cross-session entity identity, not raw
+        (frame, detections). No cooldown is needed here: each `new_visit`
+        event already represents one distinct, real recurrence rather than
+        a repeated signal for the same ongoing condition.
+        """
+        cfg = self._cfg
+        alerts: list[Alert] = []
+        for event in events:
+            context = event.context or {}
+            if context.get("event_type") != "new_visit" or context.get("label") != "vehicle":
+                continue
+            visit_count = int(context.get("visit_count", "0"))
+            if visit_count >= cfg.repeat_vehicle_min_visits:
+                alerts.append(
+                    Alert(
+                        timestamp=event.timestamp,
+                        severity=cfg.repeat_vehicle_severity,
+                        rule="repeat_vehicle_entry",
+                        message=event.message,
+                        frame_id=event.frame_id,
+                        entity_id=event.entity_id,
+                    )
+                )
         return alerts

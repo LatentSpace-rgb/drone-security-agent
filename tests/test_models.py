@@ -102,6 +102,23 @@ def test_alert_accepts_valid_severities(severity: str) -> None:
     assert alert.severity == severity
 
 
+def test_alert_entity_id_defaults_to_none() -> None:
+    alert = Alert(severity="warning", rule="low_battery", message="Drone battery warning", timestamp="18:30:00", frame_id=50)
+    assert alert.entity_id is None
+
+
+def test_alert_entity_id_can_be_set() -> None:
+    alert = Alert(
+        severity="info",
+        rule="repeat_vehicle_entry",
+        message="Blue Ford F150 entered Garage (visit 2 today)",
+        timestamp="16:30:00",
+        frame_id=46,
+        entity_id=3,
+    )
+    assert alert.entity_id == 3
+
+
 @pytest.mark.parametrize(
     ("timestamp", "expected_seconds"),
     [("00:00:00", 0), ("00:01:00", 60), ("01:00:00", 3600), ("23:59:59", 86399)],

@@ -82,3 +82,4 @@ class Alert(_HasTimestamp):
     rule: str
     message: str
     frame_id: int
+    entity_id: int | None = None  # set for object-driven rules (e.g. repeat_vehicle_entry); None for telemetry-only rules

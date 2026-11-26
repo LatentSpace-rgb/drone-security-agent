@@ -544,3 +544,195 @@ Assignment requirements/metrics satisfied (per `docs/Assignment.md`):
   evidence) and "Reasoning & Scalability" (the short-window-vs-persisted-
   memory tradeoff is explicit, with rule 5's deferral to Part 6 documented
   rather than faked with a stub).
+
+## Part 6 — Context Memory: entity tracking (2026-11-26)
+
+What was generated:
+- `config/memory.yaml`: `visit_gap_minutes` (5.0), `leaving_activity`
+  ("leaving"), bounded-window sizes (`recent_events_window: 200`,
+  `recent_alerts_window: 50`), and `eviction.{max_inactive_hours,
+  max_standalone_entities}` (2.0h / 500) — nothing hardcoded in Python.
+- `src/dsa/memory/context.py`: `EntityTracker.update(frame, detections) ->
+  list[Event]`, `MemoryConfigError`, `TrackedEntity`/`Visit` dataclasses,
+  plus `get_entity`, `visits_today`, `entity_count`, `recent_events`,
+  `summary_text`, `record_alerts`, `snapshot_to`/`restore_from`.
+- `src/dsa/memory/__init__.py`: re-exports, mirroring the existing package
+  pattern.
+- `src/dsa/index/frame_index.py`: added `zones_visited`/`last_activity`
+  columns to `entities` (additive, same precedent as Part 3/4's
+  `detections.identity`/`vehicle_type`), plus `save_entities_snapshot`/
+  `load_entities_snapshot` (full-replace, one transaction, explicit `id`s
+  so a restored tracker's entity_id matches what it was snapshotted with).
+- `src/dsa/alerts/engine.py`: Rule 5 (`repeat_vehicle_entry`, new
+  `config/alert_rules.yaml` section, `min_visits: 2`/`severity: info`) as
+  a **separate** `evaluate_entity_events(events: list[Event]) ->
+  list[Alert]` method — `evaluate()`'s Part 5 signature is unchanged.
+- `docs/ARCHITECTURE.md`: expanded the Context Memory bullet with the
+  Part 6 implementation (identity/episode design, state-aware visits, day
+  wrap, bounded memory, snapshot/restore limitation), the `entities`
+  schema's two new columns, and marked Rule 5 implemented in the Alert
+  Engine section.
+
+**Design decisions made in this part (per your review instructions):**
+- **Vehicle identity threshold.** A `vehicle` detection is "identifiable"
+  (gets a persistent cross-gap identity) if **any** of color/make/model is
+  stated — not all three. A vehicle with **none** of the three (e.g. the
+  23:10 "unfamiliar vehicle") is never merged with anything, even a later
+  sighting with the same blank attributes, because there is no way to tell
+  two such sightings apart; merging would risk a false "recurring visitor"
+  claim, which is worse for a security tool than under-counting. Persons
+  get the same treatment (no identity signal exists at all) — tracked as
+  zone-scoped episodes, not identities. Within this, I added a refinement
+  beyond your wording: an unidentifiable vehicle/person *does* merge across
+  **consecutive** sightings with no gap (that's ordinary object
+  persistence, not a recurrence claim) — it just can never survive a gap.
+  Tested directly (`test_unknown_vehicle_not_merged_across_a_gap`,
+  `test_standalone_gap_G_plus_1_creates_a_new_entity_not_merged`).
+- **State-aware visits.** Implemented via a per-entity `last_activity`
+  field: a re-sighting extends the current visit unconditionally if the
+  entity's last known activity wasn't "leaving" (presumed still present);
+  otherwise a gap > `visit_gap_minutes` starts a new visit. Verified against
+  your exact example (`test_parked_twice_30_minutes_apart_is_one_visit`)
+  and both sides of the gap boundary when the last state *was* "leaving".
+- **Eviction.** Only standalone (episode) entities are evicted — persistent
+  vehicle identities never are, since that's real state (bounded by how
+  many *distinct named* vehicles are ever seen), not a leak. Two
+  independent bounds: inactivity (`max_inactive_hours`) and a hard cap
+  (`max_standalone_entities`) applied every `update()` call, so a steady
+  stream of distinct never-repeating sightings can't grow memory
+  unboundedly even if every single one is still "fresh" — proven by
+  `test_10k_standalone_entities_stay_bounded` (10,000 distinct entities in,
+  exactly 500 — the cap — out).
+- **Day wrap.** Detected the same way as Part 5's cooldown day-wrap (a
+  frame's timestamp numerically earlier than the previous one). On wrap,
+  every entity's `visits_today` resets to 0; `visit_count` (lifetime) does
+  not. Documented limitation: a vehicle continuously present across
+  midnight will show `visits_today` restarting at 0 even though it never
+  left — there's no mid-visit "spans two days" distinction.
+- **`summary_text()` for Part 8.** Includes tracked vehicles (visits,
+  zones, first/last seen), the 10 most recent person/unidentified-vehicle
+  episodes, and the 10 most recent alerts (fed in via the new
+  `record_alerts()` method, since `AlertEngine` and `EntityTracker` are
+  otherwise independent objects with no reference to each other).
+- **Snapshot/restore.** Fully resumable for persistent vehicle identities
+  (verified by extending a visit on a *restored* tracker). Standalone
+  episodes round-trip their data exactly but are restored as closed (no
+  "still open" flag in the schema) — documented as a limitation, not
+  silently glossed over, and directly tested
+  (`test_snapshot_restore_round_trip_resumes_vehicle_and_preserves_episode_data`).
+
+Real pytest output (`.venv`, `-v -s`, full suite):
+```
+collected 144 items
+... all 144 PASSED ...
+
+--- SCENARIO ACCURACY (night_patrol.json + normal_day.json) ---
+TP=19 FP=0 FN=0
+precision=1.000 recall=1.000
+--- HELD-OUT ACCURACY (tests/data/heldout_descriptions.json) ---
+TP=18 FP=0 FN=0
+precision=1.000 recall=1.000
+--- 10k STANDALONE-ENTITY TIMING ---
+10,000 updates, each a brand-new standalone entity: 9.7105s
+final entity_count(): 500
+--- 10k-FRAME TIMING ---
+insert 10000 frames (1 transaction): 0.0637s
+query_by_time (full range):          0.0999s
+query_by_object(vehicle_type='truck'): 0.0062s
+search_text('truck'):                0.0058s
+
+144 passed in 10.21s
+```
+28 of those 144 are new in `tests/test_context_memory.py`; 3 more are new
+in `tests/test_alert_engine.py` (Rule 5's `evaluate_entity_events`); 3 more
+are new in `tests/test_frame_index.py` (the snapshot round trip); the
+remaining 110 are the unchanged Part 2–5 suite, confirming no regression.
+
+Review / customize:
+- `max_standalone_entities=500`/`max_inactive_hours=2.0` are proposals, not
+  derived from any real deployment's traffic — the 10k-entity test proves
+  boundedness, not that 500 is the *right* number for a real property.
+- The eviction sweep is O(standalone entity count) per `update()` call —
+  fine at the 500-entity cap used here (the 10k test takes ~10s mostly from
+  this, not from insertion itself), but would want a smarter structure
+  (e.g. a min-heap by `last_seen`) if the cap were raised significantly.
+- `Alert` still has no `entity_id` field (flagged as a gap in Part 5's
+  entry) — Rule 5's alert is object-driven and arguably should carry one,
+  but I didn't want to change the `Alert` model/schema without being asked;
+  worth deciding before Part 7/8 build on top of it.
+- Restored standalone episodes can't be resumed (see above) — if Part 7/8
+  need that, the snapshot schema would need an explicit "open" flag, which
+  I deliberately didn't add to avoid widening `entities` further than this
+  part's requirements called for.
+- `visits_today` after a day wrap is a simplification (see above) — revisit
+  if a later part needs exact cross-midnight visit semantics.
+
+Assignment requirements/metrics satisfied (per `docs/ASSIGNMENT.md`):
+- Core Requirement 2 (Design/Architecture) — fills in the `entities`/
+  `entity_visits` tables that were deliberately left open in Part 1/4's
+  design, closing the loop on the storage design for alerting.
+- Core Requirement 3 (Development/Prototype) — a second AI-generated core
+  component (entity tracking + recurrence alerting) beyond Part 5's rule
+  engine.
+- Core Requirement 5 (QA & Testing) — exact-expectation tests against both
+  real scenarios, plus state-awareness, gap-boundary, no-merge-across-gap,
+  day-wrap, eviction/bounded-memory, and snapshot/restore tests.
+- Expected Output ("Blue Ford F150 spotted at garage, 12:00") — now backed
+  by real entity identity and visit tracking, not just a per-frame log line.
+- Contributes to "Reasoning & Scalability" (the identity-threshold and
+  no-merge-across-a-gap choices are argued, not assumed; the bounded-memory
+  proof is a direct test, not a claim) and "Correctness & Model
+  Performance" (exact visit-count assertions against the real scenarios).
+
+### Addendum — demo_memory.py + Alert.entity_id (2026-11-26)
+
+What was generated:
+- `scripts/demo_memory.py`: runs `night_patrol.json` through Simulator ->
+  RuleBasedAnalyzer -> `EntityTracker` (+ `AlertEngine.evaluate_entity_events`),
+  printing each memory Event (magenta `new_entity`, green `new_visit`) and
+  Rule 5 Alert (blue `info`) as they happen, then a rich table of
+  `tracker.all_entities()` and the final `summary_text()`.
+- `dsa.models.Alert.entity_id: int | None = None` — matches the `entity_id`
+  column `docs/ARCHITECTURE.md`'s documented `alerts` table already had
+  (from Part 1), now actually present on the model. Populated in
+  `AlertEngine.evaluate_entity_events` (Rule 5) from the triggering Event's
+  `entity_id`; still `None` for rules 1–4 (loitering/restricted/vehicle/
+  battery), since those aren't run through Context Memory's identity
+  resolution — noted as a gap, not silently left inconsistent.
+- **Persistence ("where relevant"):** there is still no durable `alerts`
+  table in code (only documented, for a future part) — the only place
+  `Alert` data is held at all is `EntityTracker`'s bounded `_recent_alerts`
+  buffer (`record_alerts()`). That buffer previously wasn't snapshotted at
+  all; I added `recent_alerts` to `FrameIndex`'s schema plus
+  `save_alerts_snapshot`/`load_alerts_snapshot`, and wired them into
+  `EntityTracker.snapshot_to`/`restore_from` alongside entities/visits, so
+  `entity_id` (and the rest of a buffered Alert) now survives a snapshot/
+  restore round trip. This is explicitly documented in
+  `docs/ARCHITECTURE.md` as distinct from — not a replacement for — the
+  still-unbuilt durable `alerts` table.
+- `EntityTracker.all_entities()`: small new public accessor (ordered by
+  entity_id) so the demo script doesn't need to reach into the private
+  `_entities` dict.
+
+Real pytest output (`.venv`, `-v -s`, full suite): `149 passed` (5 new:
+2 in `tests/test_models.py` for `entity_id` default/set, 1 in
+`tests/test_alert_engine.py` asserting Rule 5 carries it through, 3 in
+`tests/test_frame_index.py` for the `recent_alerts` snapshot round trip —
+plus the existing snapshot/restore test in `tests/test_context_memory.py`
+extended to cover the alert round trip rather than added as a new test).
+
+Real demo output (`python scripts/demo_memory.py`): events print in frame
+order (`new_entity`/`new_visit`), the Rule 5 alert fires once at `16:30:00`
+with `entity 4` (the F150's id in this run), and the final table/
+`summary_text()` show 2 visits for the F150, 1 each for the white van and
+the standalone unknown vehicle. (Table columns wrap in a narrow terminal —
+cosmetic, same as Part 5's `demo_alerts.py` note, not a bug.)
+
+Review / customize:
+- Entity ids are assigned in detection order within a run (not stable
+  across runs/scenarios) — fine for this demo and the tests, but don't
+  hardcode an id anywhere that needs to survive a different run.
+- Rules 1–4 still don't carry `entity_id` on their alerts — if a later
+  part wants that, it would need those rules to consult Context Memory
+  too (they currently only see raw `(frame, detections)`), which is a
+  bigger change than this request asked for.

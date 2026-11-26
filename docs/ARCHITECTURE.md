@@ -73,6 +73,59 @@ not required for the core pipeline or its tests.
   since-last-snapshot state, which is an accepted tradeoff for simplicity
   (see Weaknesses).
 
+  **Part 6 implementation** (`src/dsa/memory/context.py`,
+  `EntityTracker.update(frame, detections) -> list[Event]`):
+
+  - **Vehicle identity vs. person/unidentifiable-vehicle episodes.** A
+    `vehicle` detection with at least one of color/make/model stated gets
+    a *persistent* identity key (`label, color, make, model`) that
+    survives arbitrarily long gaps — a gap just starts a new *visit* on
+    the same entity. A `vehicle` with none of those three, and every
+    `person` detection (persons have no identity signal at all — no
+    face/ID recognition), is tracked as a short-lived, zone-scoped
+    **episode** instead: merging two such sightings would risk a false
+    "recurring visitor" claim with no basis, so they're deliberately
+    **never merged across a gap** — once a gap closes an episode, a later
+    sighting always starts a brand-new one. Within a gap, though,
+    consecutive sightings (including of an unidentifiable vehicle) do
+    extend the same episode — that's ordinary object persistence, not a
+    recurrence claim.
+  - **State-aware visits.** A gap longer than `visit_gap_minutes`
+    (`config/memory.yaml`) starts a new visit — *unless* the entity's
+    last known `vehicle_activities` value wasn't `leaving_activity`
+    ("leaving"), in which case it's presumed still present and a later
+    sighting extends the current visit regardless of how long the gap
+    was (e.g. "parked", re-observed on a patrol pass 30 minutes later, is
+    one visit, not two).
+  - **Day wrap.** If a frame's timestamp is numerically earlier than the
+    previous one (simulated time wrapped to a new day), every entity's
+    `visits_today` counter resets to 0; the lifetime `visit_count` is
+    untouched. This is a simplification: a vehicle continuously present
+    across midnight shows `visits_today` restarting at 0 until its next
+    new visit, even though it never physically left.
+  - **Bounded memory.** A `deque(maxlen=...)` each for recent Events and
+    recent Alerts (sizes fixed in `config/memory.yaml`, independent of
+    frame count), plus eviction of standalone (episode) entities once
+    inactive past `max_inactive_hours`, and a hard cap
+    `max_standalone_entities` regardless of inactivity — proven with a
+    10,000-frame, 10,000-distinct-entity test that still ends at the cap.
+    Persistent vehicle identities are never evicted (that's real state,
+    not a leak, bounded by how many *distinct named* vehicles are ever
+    seen).
+  - **Rule 5** (same vehicle entering N+ times) now lives in
+    `AlertEngine.evaluate_entity_events(events)`, fed by this tracker's
+    `new_visit` events rather than `(frame, detections)` directly — see
+    the Alert Engine section.
+  - **Snapshot/restore limitation.** `snapshot_to`/`restore_from` fully
+    resume a persistent vehicle identity (its visit-continuation state —
+    `last_seen`/`last_activity` — round-trips exactly). A standalone
+    episode's *data* (zones, first/last seen) round-trips exactly too,
+    but it is restored as closed: the schema has no "was this still open"
+    flag, so a later sighting of the same (label, zone) after a restore
+    always starts a new episode rather than resuming the old one. The
+    bounded recent-alerts buffer (`recent_alerts` table, below) round-trips
+    exactly, including each alert's `entity_id`.
+
 - **Alert Engine.** Evaluates rules against two inputs directly: (a)
   Context Memory updates (object-driven alerts, e.g. loitering, repeat
   entry) and (b) raw telemetry straight from the Simulator (telemetry-only
@@ -102,6 +155,15 @@ not required for the core pipeline or its tests.
   — it's deferred to Part 6 (Context Memory), at which point the engine's
   inputs likely grow to include Context Memory entity-update events
   alongside raw telemetry, matching (a)/(b) above.
+
+  **Part 6: Rule 5 implemented.** `AlertEngine.evaluate_entity_events(events:
+  list[Event]) -> list[Alert]` is a separate method from `evaluate()` (that
+  signature is unchanged from Part 5) — it filters Context Memory's
+  `new_visit` events for vehicles and fires `repeat_vehicle_entry` (`info`,
+  threshold `repeat_vehicle_entry.min_visits` in `config/alert_rules.yaml`)
+  once visit count reaches the threshold. No cooldown is needed: each
+  `new_visit` event already represents one distinct recurrence, not a
+  repeated signal for one ongoing condition.
 
 - **Event Log.** Append-only record of everything that happened
   (`events` table), fed directly by the pipeline — Analyzer detections
@@ -195,7 +257,10 @@ CREATE TABLE detections (
 CREATE INDEX idx_detections_timestamp ON detections(timestamp);
 CREATE INDEX idx_detections_label ON detections(label);
 
--- one row per tracked object identity
+-- one row per tracked object identity (or standalone person/unidentified
+-- vehicle episode -- see Context Memory above). zones_visited/last_activity
+-- are additive beyond the Part 1 design, same precedent as detections.
+-- identity/vehicle_type added in Part 3/4.
 CREATE TABLE entities (
     id               INTEGER PRIMARY KEY,
     label            TEXT NOT NULL,
@@ -204,7 +269,9 @@ CREATE TABLE entities (
     model            TEXT,
     first_seen       TEXT NOT NULL,
     last_seen        TEXT NOT NULL,
-    occurrence_count INTEGER NOT NULL DEFAULT 0
+    occurrence_count INTEGER NOT NULL DEFAULT 0,
+    zones_visited    TEXT,            -- comma-joined zone names
+    last_activity    TEXT             -- last known vehicle_activities value, drives visit continuation
 );
 
 -- visit spans per entity, backs "entered twice today"
@@ -213,6 +280,21 @@ CREATE TABLE entity_visits (
     entity_id  INTEGER NOT NULL REFERENCES entities(id),
     start_ts   TEXT NOT NULL,
     end_ts     TEXT
+);
+
+-- Context Memory's bounded recent-alerts buffer (EntityTracker.
+-- record_alerts/_recent_alerts), snapshotted/restored alongside
+-- entities/entity_visits. NOT the durable `alerts` table below -- that
+-- one isn't built yet (no part writes to it in code); this is a small,
+-- full-replaced buffer sized by config/memory.yaml's recent_alerts_window.
+CREATE TABLE recent_alerts (
+    id         INTEGER PRIMARY KEY,
+    timestamp  TEXT NOT NULL,
+    severity   TEXT NOT NULL,
+    rule       TEXT NOT NULL,
+    message    TEXT NOT NULL,
+    frame_id   INTEGER NOT NULL,
+    entity_id  INTEGER REFERENCES entities(id)
 );
 
 -- append-only log of everything worth remembering
@@ -239,6 +321,13 @@ CREATE TABLE alerts (
 );
 CREATE INDEX idx_alerts_timestamp ON alerts(timestamp);
 ```
+
+`dsa.models.Alert` now carries this same optional `entity_id` (Part 6):
+populated for object-driven rules that have one (so far, only
+`repeat_vehicle_entry`); `None` for telemetry-only rules (loitering,
+restricted-zone, unknown-vehicle, and low-battery alerts are not yet
+entity-linked either, since those detections aren't run through Context
+Memory's identity resolution — see the Alert Engine section).
 
 `severity` vocabulary (fixed by `dsa.models.Severity`, a `Literal`, not freeform
 text): `"info"` (logged context, no response needed), `"warning"` (worth a
