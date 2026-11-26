@@ -61,6 +61,29 @@ def test_binary_extensions_cover_db_and_video() -> None:
     assert not "file.py".endswith(pf._BINARY_EXTENSIONS)
 
 
+def test_anthropic_key_pattern_matches_a_realistic_key_shape() -> None:
+    import re
+
+    fake_key = "sk-ant-" + "x" * 30  # built at runtime -- never a literal key-shaped string in this file
+    assert re.search(pf._ANTHROPIC_KEY_PATTERN, fake_key) is not None
+
+
+def test_anthropic_key_pattern_does_not_match_prose_mentioning_the_prefix() -> None:
+    import re
+
+    prose = "A real Anthropic key always starts with sk-ant- followed by random characters."
+    assert re.search(pf._ANTHROPIC_KEY_PATTERN, prose) is None
+
+
+def test_anthropic_key_pattern_does_not_match_its_own_source_line() -> None:
+    """The exact concern that prompted this fix: the stricter pattern
+    must not flag preflight.py's own definition of itself."""
+    import re
+
+    source_line = f"_ANTHROPIC_KEY_PATTERN = r{pf._ANTHROPIC_KEY_PATTERN!r}"
+    assert re.search(pf._ANTHROPIC_KEY_PATTERN, source_line) is None
+
+
 def test_check_result_holds_name_passed_detail() -> None:
     result = pf.CheckResult("example check", True, "all good")
     assert result.name == "example check"

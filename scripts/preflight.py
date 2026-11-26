@@ -102,22 +102,29 @@ def check_no_tracked_binaries_or_secrets() -> CheckResult:
     return CheckResult("No tracked .db/.mp4/secret-looking files", True, f"{len(tracked)} tracked files checked, none matched")
 
 
+#: matches a realistic Anthropic API key *shape* -- the "sk-ant-" prefix
+#: followed by at least 20 key-charset characters -- not the bare prefix
+#: alone. The bare prefix appears as plain prose in this very file, in
+#: docs/AI_USAGE.md, and in docs/SUBMISSION_CHECKLIST.md (all describing
+#: this check, none containing a real key); a plain substring match
+#: wrongly flagged all three. Written as a regex, not 20 literal
+#: key-charset characters, so this line itself can never match its own
+#: pattern (see test_preflight.py for a direct check of that).
+_ANTHROPIC_KEY_PATTERN = r"sk-ant-[A-Za-z0-9_-]{20,}"
+
+
 def check_no_committed_anthropic_key() -> CheckResult:
-    """A real Anthropic API key always starts 'sk-ant-' -- this is a
-    direct grep for that literal prefix across tracked content, per your
-    explicit instruction, separate from the filename-pattern check above
-    (which only looks at file *names*, not file *contents*)."""
-    proc = _run_git("grep", "-l", "sk-ant-")
+    proc = _run_git("grep", "-nE", _ANTHROPIC_KEY_PATTERN)
     if proc.returncode == 1:  # grep's own "no matches" exit code
-        return CheckResult("No committed Anthropic API key (sk-ant-)", True, "git grep found no matches")
+        return CheckResult("No committed Anthropic API key (sk-ant-...)", True, "git grep found no matches")
     if proc.returncode == 0:
-        hits = proc.stdout.splitlines()
+        hits = [":".join(line.split(":", 2)[:2]) for line in proc.stdout.splitlines()]  # file:line, not the matched text
         return CheckResult(
-            "No committed Anthropic API key (sk-ant-)", False,
+            "No committed Anthropic API key (sk-ant-...)", False,
             f"found in: {', '.join(hits)} -- rotate the key immediately, then remove it and commit "
             f"(consider it compromised even after removal, since it was pushed)",
         )
-    return CheckResult("No committed Anthropic API key (sk-ant-)", False, f"git grep failed (exit {proc.returncode})")
+    return CheckResult("No committed Anthropic API key (sk-ant-...)", False, f"git grep failed (exit {proc.returncode})")
 
 
 def check_gitignore_covers_videos_and_out() -> CheckResult:
