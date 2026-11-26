@@ -28,6 +28,16 @@ python scripts/compare_analyzers.py --video data/videos/clip1.mp4 --labels tests
 
 No numbers are stated here until you paste real output back.
 
+## Ablation: downscale x prompt
+
+**Pending** -- run:
+
+```
+python scripts/compare_analyzers.py --video data/videos/clip1.mp4 --labels tests/data/vlm_labels.json --ablation
+```
+
+No numbers are stated here until you paste real output back.
+
 ## CLIP vs. BLIP
 
 **BLIP** (`Salesforce/blip-image-captioning-base`, used by `VLMAnalyzer`)
@@ -56,24 +66,25 @@ described, which is this project's whole point. CLIP (or any zero-shot
 classifier) when the question is closed-set membership against a small,
 fixed list of candidates and you don't need a description at all.
 
-**Measured numbers only** -- no invented ones. BLIP's latency/accuracy
-numbers below come from an actual run (or are marked pending yours).
-CLIP is **not run in this environment** (no VLM deps installed here) and
-no CLIP number is stated anywhere in this document unless `--clip` was
-used on a real run that produced it.
+**Measured numbers only** -- no invented ones. BLIP's/CLIP's numbers
+below come only from an actual `--video`/`--clip` run of this script (or
+are marked pending) -- never run proactively by the assistant without
+being asked, regardless of what's installed in a given environment.
 
 ## Risks
 
 1. **Model download size.** `Salesforce/blip-image-captioning-base` and
    `openai/clip-vit-base-patch32` are well-known public Hugging Face
    models; their approximate sizes are documented on their own model
-   cards. Not independently verified in this environment (no download
-   was attempted here) -- record your actual `pip install -r
-   requirements-vlm.txt` + model download size when you run this.
+   cards. This harness never triggers or measures the download itself --
+   record your actual `pip install -r requirements-vlm.txt` + model
+   download size from your own run.
 2. **CPU latency.** Measured directly in this harness
    (`time.perf_counter()` around each real, non-cached caption/
-   classification call) -- see the per-frame latency numbers below (or
-   their pending placeholder).
+   classification call), with model load time and the first (warm-up)
+   call measured and reported *separately* from the per-frame averages
+   below -- a first-call-includes-load-time average would otherwise
+   badly overstate steady-state latency.
 3. **Caption-to-vocab mismatch.** BLIP's phrasing may not match
    `config/vocab.yaml`'s synonym tables, and separately, BLIP (and CLIP)
    have no way to know a real property's zone names at all --

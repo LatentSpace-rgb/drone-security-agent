@@ -92,16 +92,42 @@ def clean_caption(raw: str) -> str:
     return cleaned or raw.strip()
 
 
-def _cache_key(image: Any, model_name: str, max_new_tokens: int, prompt: str) -> str:
-    """sha256(image bytes + model_name + max_new_tokens + prompt) --
-    changing any of the model/generation settings invalidates the cache,
-    not just a different image."""
+def _cache_key(image: Any, model_name: str, max_new_tokens: int, prompt: str, crop: tuple[float, float, float, float] | None = None) -> str:
+    """sha256(image bytes + model_name + max_new_tokens + prompt + crop) --
+    changing any of the model/generation/preprocessing settings
+    invalidates the cache, not just a different image. `image` here is
+    always the *uncropped* image -- the crop rectangle is hashed as its
+    own value so the same source image at two different crops gets two
+    distinct cache entries without needing to crop twice to compute the key.
+    """
     hasher = hashlib.sha256()
     hasher.update(image.tobytes())
     hasher.update(model_name.encode("utf-8"))
     hasher.update(str(max_new_tokens).encode("utf-8"))
-    hasher.update(prompt.encode("utf-8"))
+    hasher.update((prompt or "").encode("utf-8"))
+    hasher.update(repr(crop).encode("utf-8"))
     return hasher.hexdigest()
+
+
+def _validate_crop(crop: tuple[float, float, float, float] | None) -> None:
+    if crop is None:
+        return
+    x0, y0, x1, y1 = crop
+    if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1):
+        raise VLMAnalyzerError(f"crop must satisfy 0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1, got {crop}")
+
+
+def _apply_crop(image: Any, crop: tuple[float, float, float, float] | None) -> Any:
+    """Crops `image` to the (x0, y0, x1, y1) rectangle, given as fractions
+    of width/height -- plain array slicing, no cv2 needed. Returns `image`
+    unchanged if `crop` is None."""
+    if crop is None:
+        return image
+    x0, y0, x1, y1 = crop
+    height, width = image.shape[:2]
+    px0, py0 = int(x0 * width), int(y0 * height)
+    px1, py1 = int(x1 * width), int(y1 * height)
+    return image[py0:py1, px0:px1]
 
 
 class VLMAnalyzer(Analyzer):
@@ -123,15 +149,26 @@ class VLMAnalyzer(Analyzer):
         model_name: str | None = None,
         device: str | None = None,
         prompt: str | None = None,
+        crop: tuple[float, float, float, float] | None = None,
         max_new_tokens: int | None = None,
         rule_analyzer: RuleBasedAnalyzer | None = None,
         config_path: Path | None = None,
     ) -> None:
+        """`prompt`: `None` uses config/vlm.yaml's default conditional
+        prompt; `""` (empty string) explicitly requests *unconditional*
+        captioning (no prompt at all) -- these are deliberately different,
+        not the same "falsy" case, so `--no-prompt` can be distinguished
+        from "didn't say." `crop`: `(x0, y0, x1, y1)` as fractions of
+        width/height, applied before captioning; `None` means no crop.
+        Both `prompt` and `crop` are part of the disk-cache key.
+        """
+        _validate_crop(crop)
         cfg = load_vlm_config(config_path)
         self._frame_source = frame_source
         self._model_name = model_name or cfg.model_name
         self._device = device or cfg.device
         self._prompt = prompt if prompt is not None else cfg.prompt
+        self._crop = crop
         self._max_new_tokens = max_new_tokens or cfg.max_new_tokens
         self._rule_analyzer = rule_analyzer or RuleBasedAnalyzer()
         self._cache_path = Path(cache_dir or cfg.cache_dir) / "captions_cache.json"
@@ -151,6 +188,13 @@ class VLMAnalyzer(Analyzer):
         self._cache_path.parent.mkdir(parents=True, exist_ok=True)
         self._cache_path.write_text(json.dumps(self._cache), encoding="utf-8")
 
+    def preload(self) -> None:
+        """Loads the BLIP model/processor now, so a caller (e.g. the
+        experiment harness) can measure model load time separately from
+        per-frame inference latency, which a first-call-includes-load-time
+        average would otherwise badly skew."""
+        self._load_model()
+
     def _load_model(self) -> None:
         if self._model is not None:
             return
@@ -164,7 +208,12 @@ class VLMAnalyzer(Analyzer):
 
         self._load_model()
         pil_image = Image.fromarray(image).convert("RGB")
-        inputs = self._processor(pil_image, self._prompt, return_tensors="pt").to(self._device)
+        if self._prompt:
+            inputs = self._processor(pil_image, self._prompt, return_tensors="pt").to(self._device)
+        else:
+            # unconditional captioning: BLIP's processor API takes no text
+            # argument at all here, not an empty string
+            inputs = self._processor(pil_image, return_tensors="pt").to(self._device)
         out = self._model.generate(**inputs, max_new_tokens=self._max_new_tokens)
         return self._processor.decode(out[0], skip_special_tokens=True)
 
@@ -172,12 +221,16 @@ class VLMAnalyzer(Analyzer):
         """(raw, cleaned) captions for `image` -- a disk-cache hit skips
         the model entirely. `cleaned` is what `.caption()`/`.analyze()`
         actually use; `raw` exists for diagnosing caption/vocab mismatches
-        (see scripts/compare_analyzers.py's failure examples)."""
-        key = _cache_key(image, self._model_name, self._max_new_tokens, self._prompt)
+        (see scripts/compare_analyzers.py's failure examples). The cache
+        key is computed from the *uncropped* image plus the crop
+        rectangle itself (see `_cache_key`); cropping is applied only
+        once the key misses, right before actually calling the model.
+        """
+        key = _cache_key(image, self._model_name, self._max_new_tokens, self._prompt, self._crop)
         cached = self._cache.get(key)
         if cached is not None:
             return cached["raw"], cached["cleaned"]
-        raw = self._generate_raw_caption(image)
+        raw = self._generate_raw_caption(_apply_crop(image, self._crop))
         cleaned = clean_caption(raw)
         self._cache[key] = {"raw": raw, "cleaned": cleaned}
         self._save_cache()

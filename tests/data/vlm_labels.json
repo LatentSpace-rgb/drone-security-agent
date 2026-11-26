@@ -1,0 +1,16 @@
+{
+  "video": "data/videos/clip1.mp4",
+  "labels": [
+    {"t": 2.0, "label": "vehicle", "color": "white", "vehicle_type": "car", "activity": "idling", "note": "Car waiting at the closed gate"},
+    {"t": 6.0, "label": "vehicle", "color": "white", "vehicle_type": "car", "activity": "idling", "note": "Gate is opening, car still waiting"},
+    {"t": 10.0, "label": "vehicle", "color": "white", "vehicle_type": "car", "activity": "entering", "note": "Car passing through the open gate"},
+    {"t": 12.0, "label": "vehicle", "color": "white", "vehicle_type": "car", "activity": "entering"},
+    {"t": 15.0, "label": "vehicle", "color": "white", "vehicle_type": "car", "difficulty": "occluded", "note": "Car heavily obscured by trees"},
+    {"t": 16.0, "label": "vehicle", "color": "white", "vehicle_type": "car", "difficulty": "occluded", "note": "Car still obscured by trees"},
+    {"t": 20.0, "label": "vehicle", "color": "white", "vehicle_type": "car", "note": "Driving on path between palms"},
+    {"t": 25.0, "label": "vehicle", "color": "white", "vehicle_type": "car"},
+    {"t": 30.0, "label": "vehicle", "color": "white", "vehicle_type": "car"},
+    {"t": 35.0, "label": "vehicle", "color": "white", "vehicle_type": "car"},
+    {"t": 40.0, "label": "vehicle", "color": "white", "vehicle_type": "car"}
+  ]
+}

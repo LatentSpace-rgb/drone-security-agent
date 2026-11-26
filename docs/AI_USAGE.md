@@ -1615,3 +1615,139 @@ Assignment requirements/metrics satisfied (per `docs/ASSIGNMENT.md`):
   (the one-frame image-buffering design, the disk cache keyed on every
   generation setting, and the explicit telemetry/zone limitation argued
   rather than assumed away).
+
+---
+
+### Addendum — harness fixes: warm-up latency, coverage, difficulty, prompt/crop, ablation (2026-11-26)
+
+**Environment changed since the last entry, noted for the record**: you
+have since installed `requirements-vlm.txt` (`torch`/`transformers`/
+`opencv-python` are now all present) and placed real
+`data/videos/clip1.mp4` and `tests/data/vlm_labels.json` yourselves. My
+own first full `pytest` run after that caused the previously-skipped
+`@pytest.mark.slow` real-model test to actually execute (via
+`pytest.importorskip`, which now finds `torch` present) — it used the
+BLIP model already cached locally (from your own prior run), not a fresh
+download. From this point on I ran `pytest -m "not slow"` for my own
+iteration to avoid repeatedly invoking the real model, and — per your
+standing instruction — **I still did not run the real-clip dimension
+myself** even though I now technically could; building/testing continues
+against fakes, with real commands handed to you.
+
+What was generated/fixed:
+1. **Latency now excludes model load and the first (warm-up) call.**
+   `VLMAnalyzer.preload()` (new) loads the model with no captioning; the
+   harness also does one untimed warm-up caption (and, with `--clip`, one
+   untimed warm-up classification) before the timed loop. Both are
+   reported on their own (`blip_load_time`/`blip_warmup_time`,
+   `clip_load_time`/`clip_warmup_time`); only subsequent real calls are
+   averaged.
+2. **"No sampled frame nearby" is now coverage, not a failure.** A label
+   timestamp with no nearby sampled frame is counted in a `coverage`
+   dict (`matched`/`total`/`unmatched`) and printed as "matched N of M" —
+   previously it was appended to the same `failures` list as an actual
+   scoring mismatch, conflating a sampling-rate gap with a model mistake.
+3. **Per-field scoring is unchanged in substance (every present field
+   was already scored independently) but now explicitly presented as a
+   "given label correctly identified" view** for color/`vehicle_type`/
+   activity, with `n` shown per field — this was already how the scoring
+   worked (color/etc. are only ever scored once a matching-label
+   detection was found), just not labeled as such before.
+4. **A `difficulty` field in `vlm_labels.json`** (your real file already
+   uses `"occluded"`) is scored in its own bucket, separate from the
+   standard entries, and is never treated as a `label: null` true-
+   negative check even when nothing is found for it.
+5. **`--prompt TEXT` / `--no-prompt` / `--crop x0,y0,x1,y1`** added to
+   both the harness and `VLMAnalyzer` (`prompt=None` vs. `prompt=""` are
+   now genuinely distinct — config-default vs. explicitly-unconditional,
+   not the same falsy case), both folded into the disk-cache key. A
+   `_leading_prompt_warning()` check (against `config/vocab.yaml`, not a
+   separate hardcoded list) flags a prompt like `"a car"` as biasing the
+   caption toward that answer, so a result using one can't be reported
+   as neutral. `--ablation` sweeps downscale `{0.5, 1.0}` × prompt
+   `{default, none}` in one command.
+6. Tests: `tests/test_vlm_analyzer.py` gained crop/prompt/`preload()`
+   tests, including one that exercises the *real* (non-mocked)
+   conditional/unconditional branching inside `_generate_raw_caption`
+   against a fake BLIP processor, not just a replaced whole-method mock.
+   `tests/test_compare_analyzers.py` gained coverage-vs-failures,
+   difficulty-bucket, and ablation-sweep tests, all against fakes.
+
+**Bugs/gaps the actual runs caught (not anticipated in the plan):**
+- My ablation test initially crashed: `run_ablation` sweeps
+  `downscale=0.5`, which calls `VideoFrameSource._resize()` — that needs
+  a real array (`.shape`) and `cv2`, which my fake test images don't
+  have. Fixed by monkeypatching `_resize` to a no-op in the shared test
+  helper (resizing correctness is already covered for real in
+  `tests/test_video_source.py`'s real-`cv2` test, which now genuinely
+  runs end to end since `opencv-python` is installed).
+- The first version of the `_generate_raw_caption`-branching test passed
+  a plain object (with just `.to()`) as the fake processor's return
+  value, but the real method does `self._model.generate(**inputs, ...)`
+  — `inputs` must be dict-like for `**` to work. Fixed by making the
+  fake a `dict` subclass.
+- Two static strings in `docs/EXPERIMENTS.md`'s generated text ("CLIP is
+  not run in this environment (no VLM deps installed here)", "no
+  download was attempted here") went stale the moment VLM deps actually
+  got installed in this environment — caught by actually re-reading the
+  regenerated file after the environment changed, not assumed still
+  accurate. Reworded to state the actual invariant (the assistant never
+  runs `--video`/`--clip` proactively) rather than a claim about what's
+  installed, which can change.
+
+Real pytest output (`.venv`, VLM deps now installed, `-m "not slow"`):
+```
+296 passed, 1 skipped, 1 deselected in 12.42s
+```
+The 1 skip is the pre-existing PATH-related `dsa` console-script test
+(unrelated); "1 deselected" is the real-model `slow` test, excluded on
+purpose per the explanation above. `test_real_cv2_writes_and_reads_a_tiny_synthetic_clip`
+now genuinely runs (and passes) rather than skipping, since `cv2` is
+actually installed now.
+
+Real `scripts/compare_analyzers.py` output (text dimension only -- I did
+not run `--video`):
+```
+--- (a) TEXT DIMENSION: rule-based analyzer on heldout_descriptions.json ---
+n=18 TP=18 FP=0 FN=0 precision=1.000 recall=1.000
+(dev held-out -- seen by the assistant during development, not a blind result)
+
+Wrote docs\EXPERIMENTS.md
+```
+`docs/EXPERIMENTS.md` now also has a "pending" ablation section with the
+exact command below.
+
+**Commands for the ablation, on your machine** (you already have
+`clip1.mp4`/`vlm_labels.json`/VLM deps in place):
+```
+python scripts/compare_analyzers.py --video data/videos/clip1.mp4 \
+    --labels tests/data/vlm_labels.json --ablation --fps 1.0 --max-frames 60
+```
+This runs all 4 downscale×prompt combinations in one command and writes
+the ablation table into `docs/EXPERIMENTS.md`. For a single real-clip run
+with the new flags (not required, just available):
+```
+python scripts/compare_analyzers.py --video data/videos/clip1.mp4 \
+    --labels tests/data/vlm_labels.json --fps 1.0 --max-frames 60 \
+    --downscale 0.5 --prompt "a photo of" --crop 0.1,0.1,0.9,0.9 --clip
+```
+Paste the real output (or the regenerated `docs/EXPERIMENTS.md`) back and
+I'll fold the real numbers in — none will be added without it, including
+for the ablation table.
+
+Review / customize:
+- Your `tests/data/vlm_labels.json` has no `label: null` entries, so the
+  true-negative check currently has nothing to report on for your clip —
+  not a bug, just means that part of the scoring won't show a number
+  until a labeled "nothing present" moment exists in your data.
+- The `difficulty` bucketing groups by the exact string value
+  (`"occluded"`, etc.) — if you use multiple distinct difficulty tags,
+  each gets its own section automatically; no code change needed.
+- `_leading_prompt_warning`'s check is a simple word-overlap heuristic
+  against `config/vocab.yaml` — it will flag `"a car"` but wouldn't catch
+  a more subtly leading prompt phrased without a vocab word in it.
+
+Assignment requirements/metrics satisfied: unchanged from the prior
+entry (Core Requirement 3, Core Requirement 5, "Experimentation &
+Innovation," "Reasoning & Scalability") — this addendum is a refinement
+of the same harness, not new scope.

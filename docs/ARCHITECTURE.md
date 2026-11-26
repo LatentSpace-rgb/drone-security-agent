@@ -157,14 +157,55 @@ why it feeds `CM`/`EL`/`FI`/`AE`/`AGENT` identically to the default path.
   implied to be a blind result — against (b) BLIP (and, with `--clip`,
   `openai/clip-vit-base-patch32` zero-shot classification over candidate
   labels) on a real clip plus your own hand-labeled
-  `tests/data/vlm_labels.json`. Per-field accuracy is computed **only
-  over fields actually present** in each label entry (a `null`/omitted
-  color is never scored right or wrong); `label: null` is a true-negative
-  check; latency is measured only over real (non-cached) model calls.
-  Writes `docs/EXPERIMENTS.md` from whatever it actually measured that
-  run — a missing `--video`/`--labels` leaves that section's "pending"
-  placeholder in place rather than fabricating a number. See
-  `docs/EXPERIMENTS.md` for the CLIP-vs-BLIP discussion and the three
+  `tests/data/vlm_labels.json`. Writes `docs/EXPERIMENTS.md` from whatever
+  it actually measured that run — a missing `--video`/`--labels` leaves
+  that section's "pending" placeholder in place rather than fabricating a
+  number.
+
+  **Scoring**: per-field accuracy is computed **only over fields actually
+  present** in each label entry (a `null`/omitted color is never scored
+  right or wrong) — this doubles as a "given label correct" view for
+  color/`vehicle_type`/activity, since those are only scored at all once
+  a detection matching the entry's `label` was actually found. `label:
+  null` is a *strict* true-negative check (nothing should be detected);
+  an entry carrying a `difficulty` tag (e.g. `"occluded"`) is scored in
+  its **own**, separately-reported bucket and is never treated as a null
+  check even if nothing was found for it. A label whose timestamp has no
+  sampled frame nearby is reported as a **coverage** gap ("matched N of
+  M"), never folded into the failure-example list — a sampling-rate
+  problem and a model mistake are different things and are kept visibly
+  different.
+
+  **Latency**: one untimed model-load call (`VLMAnalyzer.preload()`) and
+  one untimed warm-up inference happen *before* the timed loop, both
+  reported on their own — a first-call-includes-load-time average would
+  otherwise badly overstate steady-state per-frame latency. Only
+  subsequent, non-cached calls are averaged into the reported latency.
+  `--clip` gets the identical load/warm-up/steady-state split.
+
+  **`--prompt TEXT` / `--no-prompt` / `--crop x0,y0,x1,y1`** (fractions of
+  width/height) are supported by both the harness and `VLMAnalyzer`
+  itself, and are part of the disk-cache key (`sha256(image bytes +
+  model_name + max_new_tokens + prompt + crop)`) — changing either
+  invalidates the cache correctly rather than silently reusing a caption
+  generated under different conditions. `prompt=None` (unset) means "use
+  `config/vlm.yaml`'s default"; `prompt=""` (`--no-prompt`) explicitly
+  forces *unconditional* captioning — BLIP's processor takes no text
+  argument at all in that case, not an empty-string one, so these are
+  genuinely different code paths, not the same "falsy" case. A prompt
+  that names a candidate object directly (e.g. `"a car"`) is **leading**
+  — it biases the caption toward that answer — and the harness detects
+  this against the project's own vocab (`config/vocab.yaml`) and labels
+  any such result accordingly rather than reporting it as a neutral
+  number.
+
+  **Ablation**: `--ablation` sweeps downscale `{0.5, 1.0}` × prompt
+  `{default, none}` (4 runs) over the same labeled frames in one
+  invocation, reporting label accuracy and latency side by side in
+  `docs/EXPERIMENTS.md` — like everything else here, populated only from
+  an actual run, "pending" otherwise.
+
+  See `docs/EXPERIMENTS.md` for the CLIP-vs-BLIP discussion and the three
   named risks (model download size, CPU latency, caption-to-vocab
   mismatch) and how each is measured.
 

@@ -17,6 +17,8 @@ from dsa.analyzer.vlm_analyzer import (
     DEFAULT_VLM_CONFIG_PATH,
     VLMAnalyzer,
     VLMAnalyzerError,
+    _apply_crop,
+    _cache_key,
     clean_caption,
     load_vlm_config,
 )
@@ -67,6 +69,104 @@ def _mocked_analyzer(
 
 def test_construction_needs_no_vlm_deps(tmp_path: Path) -> None:
     VLMAnalyzer(_FakeFrameSource({}), cache_dir=tmp_path / "cache")  # must not raise / import torch
+
+
+# -- prompt: None (config default) vs "" (--no-prompt) are distinct ---------
+
+
+def test_prompt_none_uses_config_default(tmp_path: Path) -> None:
+    analyzer = VLMAnalyzer(_FakeFrameSource({}), cache_dir=tmp_path / "cache")
+    assert analyzer._prompt == load_vlm_config().prompt
+
+
+def test_prompt_empty_string_forces_unconditional(tmp_path: Path) -> None:
+    analyzer = VLMAnalyzer(_FakeFrameSource({}), cache_dir=tmp_path / "cache", prompt="")
+    assert analyzer._prompt == ""  # distinct from None -- not silently replaced by the config default
+
+
+def test_generate_raw_caption_branches_on_prompt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real (non-mocked) _generate_raw_caption must call the BLIP
+    processor WITH the prompt text when conditional, and WITHOUT any text
+    argument at all when unconditional -- not an empty-string text arg,
+    which is a different BLIP processor code path."""
+    np = pytest.importorskip("numpy")
+    image = np.zeros((4, 4, 3), dtype="uint8")
+
+    class _Inputs(dict):
+        def to(self, device: str) -> "_Inputs":
+            return self
+
+    class _FakeProcessor:
+        def __init__(self) -> None:
+            self.calls: list[tuple] = []
+
+        def __call__(self, pil_image, *text, return_tensors=None):  # noqa: ANN001
+            self.calls.append(text)
+            return _Inputs()
+
+        def decode(self, token_ids, skip_special_tokens=True):  # noqa: ANN001
+            return "a caption"
+
+    class _FakeModel:
+        def generate(self, **kwargs: object) -> list[str]:
+            return ["token0"]
+
+    for prompt, expected_calls in [("a photo of", [("a photo of",)]), ("", [()])]:
+        analyzer = VLMAnalyzer(_FakeFrameSource({1: image}), cache_dir=tmp_path / "cache", prompt=prompt)
+        monkeypatch.setattr(analyzer, "_load_model", lambda: None)
+        fake_processor = _FakeProcessor()
+        analyzer._processor = fake_processor
+        analyzer._model = _FakeModel()
+        analyzer._generate_raw_caption(image)
+        assert fake_processor.calls == expected_calls
+
+
+# -- crop ---------------------------------------------------------------------
+
+
+def test_apply_crop_slices_by_fraction() -> None:
+    np = pytest.importorskip("numpy")
+    image = np.arange(100).reshape(10, 10, 1).astype("uint8")
+    cropped = _apply_crop(image, (0.0, 0.0, 0.5, 0.5))
+    assert cropped.shape[:2] == (5, 5)
+
+
+def test_apply_crop_none_returns_unchanged() -> None:
+    image = _FakeImage(1)
+    assert _apply_crop(image, None) is image
+
+
+def test_invalid_crop_rejected(tmp_path: Path) -> None:
+    with pytest.raises(VLMAnalyzerError, match="crop must satisfy"):
+        VLMAnalyzer(_FakeFrameSource({}), cache_dir=tmp_path / "cache", crop=(0.5, 0.0, 0.2, 1.0))
+
+
+def test_crop_is_applied_before_generation(tmp_path: Path) -> None:
+    np = pytest.importorskip("numpy")
+    image = np.zeros((10, 10, 3), dtype="uint8")
+    analyzer = VLMAnalyzer(_FakeFrameSource({1: image}), cache_dir=tmp_path / "cache", crop=(0.0, 0.0, 0.5, 0.5))
+    received_shapes = []
+    analyzer._generate_raw_caption = lambda img: (received_shapes.append(img.shape), "caption")[1]  # type: ignore[method-assign]
+    analyzer.caption(image)
+    assert received_shapes == [(5, 5, 3)]
+
+
+def test_cache_key_differs_by_crop() -> None:
+    image = _FakeImage(9)
+    key_no_crop = _cache_key(image, "model", 10, "prompt", None)
+    key_with_crop = _cache_key(image, "model", 10, "prompt", (0.0, 0.0, 0.5, 0.5))
+    assert key_no_crop != key_with_crop
+
+
+# -- preload() (separates model-load time from inference latency) ----------
+
+
+def test_preload_calls_load_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    analyzer = VLMAnalyzer(_FakeFrameSource({}), cache_dir=tmp_path / "cache")
+    calls: list[int] = []
+    monkeypatch.setattr(analyzer, "_load_model", lambda: calls.append(1))
+    analyzer.preload()
+    assert calls == [1]
 
 
 # -- caching ---------------------------------------------------------------
