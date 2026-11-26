@@ -1,0 +1,146 @@
+{
+  "scenario_name": "dynamic",
+  "description": "Dense, interleaved persons and vehicles with rapid zone changes within a short window (10:00-10:15), stressing Context Memory's identity matching and visit-gap logic with multiple concurrent entities rather than one at a time. Deliberately daytime and battery-stable so the only alert-worthy condition is a genuine vehicle recurrence (Gray Honda Civic's second visit, >5 minutes after it left), not a telemetry/zone rule.",
+  "frames": [
+    {
+      "timestamp": "10:00:00",
+      "location": "Main Gate",
+      "lat": 37.4219,
+      "lon": -122.0840,
+      "altitude": 14.0,
+      "battery": 90.0,
+      "description": "Gray Honda Civic pulls into the main gate area.",
+      "expected": [
+        {"label": "vehicle", "attributes": {"color": "gray", "make": "Honda", "model": "Civic", "activity": "entering"}, "zone": "Main Gate"}
+      ]
+    },
+    {
+      "timestamp": "10:01:00",
+      "location": "Loading Dock",
+      "lat": 37.4223,
+      "lon": -122.0838,
+      "altitude": 13.0,
+      "battery": 89.8,
+      "description": "White van arrives at the loading dock. A person is walking near the main gate.",
+      "expected": [
+        {"label": "vehicle", "attributes": {"color": "white", "activity": "delivering"}, "zone": "Loading Dock"},
+        {"label": "person", "attributes": {"activity": "walking"}, "zone": "Main Gate"}
+      ]
+    },
+    {
+      "timestamp": "10:02:00",
+      "location": "Garage",
+      "lat": 37.4221,
+      "lon": -122.0845,
+      "altitude": 12.0,
+      "battery": 89.6,
+      "description": "Red Toyota Corolla parks in the garage.",
+      "expected": [
+        {"label": "vehicle", "attributes": {"color": "red", "make": "Toyota", "model": "Corolla", "activity": "parked"}, "zone": "Garage"}
+      ]
+    },
+    {
+      "timestamp": "10:03:00",
+      "location": "East Perimeter",
+      "lat": 37.4218,
+      "lon": -122.0835,
+      "altitude": 18.0,
+      "battery": 89.4,
+      "description": "Gray Honda Civic leaves the main gate, driving off. A person is loitering near the loading dock.",
+      "expected": [
+        {"label": "vehicle", "attributes": {"color": "gray", "make": "Honda", "model": "Civic", "activity": "leaving"}, "zone": "Main Gate"},
+        {"label": "person", "attributes": {"activity": "loitering"}, "zone": "Loading Dock"}
+      ]
+    },
+    {
+      "timestamp": "10:04:00",
+      "location": "West Perimeter",
+      "lat": 37.4222,
+      "lon": -122.0855,
+      "altitude": 18.0,
+      "battery": 89.2,
+      "description": "White van leaves the loading dock, driving off.",
+      "expected": [
+        {"label": "vehicle", "attributes": {"color": "white", "activity": "leaving"}, "zone": "Loading Dock"}
+      ]
+    },
+    {
+      "timestamp": "10:05:00",
+      "location": "Front Yard",
+      "lat": 37.4220,
+      "lon": -122.0842,
+      "altitude": 15.0,
+      "battery": 89.0,
+      "description": "Red Toyota Corolla backs out of the garage and drives off.",
+      "expected": [
+        {"label": "vehicle", "attributes": {"color": "red", "make": "Toyota", "model": "Corolla", "activity": "leaving"}, "zone": "Garage"}
+      ]
+    },
+    {
+      "timestamp": "10:06:00",
+      "location": "Main Gate",
+      "lat": 37.4219,
+      "lon": -122.0840,
+      "altitude": 14.0,
+      "battery": 88.8,
+      "description": "Person continues loitering near the loading dock.",
+      "expected": [
+        {"label": "person", "attributes": {"activity": "loitering"}, "zone": "Loading Dock"}
+      ]
+    },
+    {
+      "timestamp": "10:07:00",
+      "location": "Loading Dock",
+      "lat": 37.4223,
+      "lon": -122.0838,
+      "altitude": 13.0,
+      "battery": 88.6,
+      "description": "A person is loitering near the main gate.",
+      "expected": [
+        {"label": "person", "attributes": {"activity": "loitering"}, "zone": "Main Gate"}
+      ]
+    },
+    {
+      "timestamp": "10:08:00",
+      "location": "East Perimeter",
+      "lat": 37.4218,
+      "lon": -122.0835,
+      "altitude": 18.0,
+      "battery": 88.4,
+      "description": "East perimeter quiet."
+    },
+    {
+      "timestamp": "10:13:00",
+      "location": "Garage",
+      "lat": 37.4221,
+      "lon": -122.0845,
+      "altitude": 12.0,
+      "battery": 87.8,
+      "description": "Gray Honda Civic returns and enters the garage.",
+      "expected": [
+        {"label": "vehicle", "attributes": {"color": "gray", "make": "Honda", "model": "Civic", "activity": "entering"}, "zone": "Garage"}
+      ]
+    },
+    {
+      "timestamp": "10:14:00",
+      "location": "Garage",
+      "lat": 37.4221,
+      "lon": -122.0845,
+      "altitude": 12.0,
+      "battery": 87.6,
+      "description": "Gray Honda Civic parks in the garage.",
+      "expected": [
+        {"label": "vehicle", "attributes": {"color": "gray", "make": "Honda", "model": "Civic", "activity": "parked"}, "zone": "Garage"}
+      ]
+    },
+    {
+      "timestamp": "10:15:00",
+      "location": "Front Yard",
+      "lat": 37.4220,
+      "lon": -122.0842,
+      "altitude": 15.0,
+      "battery": 87.4,
+      "description": "Front yard quiet."
+    }
+  ]
+}

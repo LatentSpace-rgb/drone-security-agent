@@ -1,0 +1,66 @@
+{
+  "scenario_name": "emergency",
+  "description": "Critical battery and a restricted-zone intrusion occurring together in a short window, with heavy fog ('low visibility') as descriptive text only -- confirmed with the user this is scene-setting the Analyzer must still parse correctly, not a new alert rule. No vehicles appear, so repeat_vehicle_entry never fires; the only expected alerts are person_in_restricted_zone and the two low_battery tiers.",
+  "frames": [
+    {
+      "timestamp": "21:00:00",
+      "location": "Front Yard",
+      "lat": 37.4220,
+      "lon": -122.0842,
+      "altitude": 15.0,
+      "battery": 22.0,
+      "description": "Front yard quiet, heavy fog limiting visibility, battery draining faster than usual."
+    },
+    {
+      "timestamp": "21:05:00",
+      "location": "Restricted Zone",
+      "lat": 37.4225,
+      "lon": -122.0850,
+      "altitude": 16.0,
+      "battery": 19.5,
+      "description": "Unknown person spotted inside the restricted zone near the rear fence, barely visible in thick fog.",
+      "expected": [
+        {"label": "person", "attributes": {"activity": "trespassing", "identity": "unknown"}, "zone": "Restricted Zone"}
+      ]
+    },
+    {
+      "timestamp": "21:06:00",
+      "location": "Restricted Zone",
+      "lat": 37.4225,
+      "lon": -122.0850,
+      "altitude": 16.0,
+      "battery": 9.0,
+      "description": "Unknown person still inside the restricted zone, fog thickening further.",
+      "expected": [
+        {"label": "person", "attributes": {"activity": "trespassing", "identity": "unknown"}, "zone": "Restricted Zone"}
+      ]
+    },
+    {
+      "timestamp": "21:10:00",
+      "location": "Front Yard",
+      "lat": 37.4220,
+      "lon": -122.0842,
+      "altitude": 15.0,
+      "battery": 8.5,
+      "description": "Front yard quiet, fog beginning to clear, battery still critically low."
+    },
+    {
+      "timestamp": "21:15:00",
+      "location": "West Perimeter",
+      "lat": 37.4222,
+      "lon": -122.0855,
+      "altitude": 18.0,
+      "battery": 25.5,
+      "description": "West perimeter quiet, battery recovering as drone returns to dock, fog has lifted."
+    },
+    {
+      "timestamp": "21:20:00",
+      "location": "East Perimeter",
+      "lat": 37.4218,
+      "lon": -122.0835,
+      "altitude": 18.0,
+      "battery": 30.0,
+      "description": "East perimeter quiet."
+    }
+  ]
+}

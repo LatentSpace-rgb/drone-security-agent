@@ -128,6 +128,39 @@ def test_batch_and_snapshot_intervals_flush_at_configured_boundaries(tmp_path: P
     gen.close()
 
 
+def test_many_snapshot_cycles_with_entity_referencing_alert_do_not_crash(tmp_path: Path) -> None:
+    """Part 10 regression: scripts/benchmark.py's large-N run surfaced a
+    real bug -- EntityTracker.snapshot_to writes entities and
+    recent_alerts as two SEPARATE transactions (save_entities_snapshot,
+    then save_alerts_snapshot); on the run's *second* snapshot cycle,
+    save_entities_snapshot's DELETE FROM entities used to fail with a
+    FOREIGN KEY constraint violation against a recent_alerts row still
+    referencing a vehicle entity_id from the FIRST cycle (repeat_vehicle_
+    entry sets entity_id). night_patrol.json/normal_day.json never
+    triggered this with the default snapshot_every=100 (both finish in
+    one snapshot). Forcing snapshot_every=5 here guarantees many cycles
+    AFTER the F150's repeat-vehicle alert (which sets entity_id) at
+    16:30:00, exercising exactly the previously-broken path end to end."""
+    db_path = tmp_path / "run.db"
+    pipeline = Pipeline(NIGHT_PATROL, db_path, log_path=tmp_path / "events.log", batch_size=5, snapshot_every=5)
+    stats = pipeline.run()  # must not raise FrameIndexError/sqlite3.IntegrityError
+
+    assert stats.frames_processed == 62
+    assert stats.alerts_raised == 6
+
+    index = FrameIndex(db_path)
+    try:
+        alerts = index.get_alerts()
+        repeat_alert = next(a for a in alerts if a.rule == "repeat_vehicle_entry")
+        assert repeat_alert.entity_id is not None
+        # the snapshot survives: recent_alerts round-trips through every
+        # later snapshot cycle without being silently dropped
+        snapshot_alerts = index.load_alerts_snapshot()
+        assert any(a["rule"] == "repeat_vehicle_entry" for a in snapshot_alerts)
+    finally:
+        index.close()
+
+
 def test_pipeline_resume_matches_unbroken_run(tmp_path: Path) -> None:
     """Resume from a clean boundary (frame 37, 12:30:00 -- clear of any
     in-progress loitering streak/cooldown/battery hysteresis): the final

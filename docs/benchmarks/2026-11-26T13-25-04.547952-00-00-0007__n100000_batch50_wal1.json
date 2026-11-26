@@ -1,0 +1,79 @@
+{
+  "timestamp": "2026-11-26T13:25:04.547952+00:00",
+  "command": "python scripts/benchmark.py",
+  "settings": {
+    "n_frames": 100000,
+    "batch_size": 50,
+    "wal": true,
+    "seed": 0
+  },
+  "report": {
+    "settings": {
+      "n_frames": 100000,
+      "batch_size": 50,
+      "wal": true,
+      "seed": 0
+    },
+    "perf": {
+      "n_frames": 100000,
+      "frames_processed": 100000,
+      "events_recorded": 4018,
+      "alerts_raised": 4984,
+      "ingest_elapsed_s": 38.19770360000257,
+      "ingest_frames_per_s": 2617.958426170763,
+      "db_size_bytes": 36552704,
+      "wal_size_bytes": 0,
+      "shm_size_bytes": 0,
+      "total_disk_bytes": 36552704,
+      "latency": {
+        "time_range": {
+          "cold": 0.026604700004099868,
+          "warm_p50": 0.027040300003136508,
+          "warm_p95": 0.04802519999793731
+        },
+        "object": {
+          "cold": 0.41301750000275206,
+          "warm_p50": 0.361996799998451,
+          "warm_p95": 0.6123027999856276
+        },
+        "activity": {
+          "cold": 0.1072550999961095,
+          "warm_p50": 0.10751580000214744,
+          "warm_p95": 0.13954749998811167
+        },
+        "fts_text": {
+          "cold": 0.2043277000047965,
+          "warm_p50": 0.13682790000166278,
+          "warm_p95": 0.19617250000010245
+        }
+      },
+      "explain_plans": {
+        "time_range": [
+          "SEARCH frames USING INDEX idx_frames_timestamp (timestamp>? AND timestamp<?)"
+        ],
+        "object": [
+          "SCAN detections",
+          "SEARCH frames USING INTEGER PRIMARY KEY (rowid=?)",
+          "USE TEMP B-TREE FOR DISTINCT",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ],
+        "activity": [
+          "SCAN detections",
+          "SEARCH frames USING INTEGER PRIMARY KEY (rowid=?)",
+          "USE TEMP B-TREE FOR DISTINCT",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ],
+        "fts_text": [
+          "SCAN frames_fts VIRTUAL TABLE INDEX 0:M1",
+          "SEARCH frames USING INTEGER PRIMARY KEY (rowid=?)",
+          "USE TEMP B-TREE FOR ORDER BY"
+        ]
+      }
+    },
+    "memory": {
+      "n_frames": 100000,
+      "tracemalloc_peak_bytes": 1646527,
+      "rss_peak_bytes": 44908544
+    }
+  }
+}

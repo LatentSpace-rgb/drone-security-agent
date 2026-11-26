@@ -865,6 +865,23 @@ battery-critical crossing). Per-rule severity is itself a config value in
 hardcoded in Python — the mapping above is this project's current choice,
 not a fixed property of the rule.
 
+**Part 10 schema fix**: `recent_alerts.entity_id` no longer declares
+`REFERENCES entities(id)`. `scripts/benchmark.py`'s large-N run surfaced a
+real bug: `EntityTracker.snapshot_to` writes `entities` and
+`recent_alerts` as two separate transactions; on a run's *second*
+snapshot cycle, `save_entities_snapshot`'s `DELETE FROM entities` failed
+with a `FOREIGN KEY constraint failed` against a `recent_alerts` row
+still referencing a vehicle `entity_id` from the *first* cycle (since
+`save_alerts_snapshot` hadn't replaced it yet). `night_patrol.json`/
+`normal_day.json` never triggered this — both finish in one snapshot
+cycle at the default `snapshot_every=100`. Fixed by removing the FK,
+matching the reasoning already documented on `events`/`alerts` below
+(entities is a periodic, full-replace snapshot; an `entity_id` elsewhere
+can legitimately predate or postdate the next snapshot of that entity's
+own row) — this same reasoning was always true for `recent_alerts` too,
+just missed originally. Regression test:
+`tests/test_pipeline.py::test_many_snapshot_cycles_with_entity_referencing_alert_do_not_crash`.
+
 ## Scalability Notes
 
 - Scope is one drone / one property, so data volume is bounded by patrol
@@ -879,6 +896,149 @@ not a fixed property of the rule.
   view is authoritative).
 - FTS5 is keyword search, not semantic — a future embedding/vector index
   would be needed for paraphrased natural-language queries.
+
+### Part 10: measured bottlenecks (real numbers, full data in `docs/BENCHMARKS.md`)
+
+`scripts/benchmark.py` ran the real Pipeline end to end (Analyzer ->
+Context Memory -> AlertEngine -> FrameIndex) against a real on-disk SQLite
+file at N=10,000 and N=100,000 synthetic frames, across batch_size
+{50, 500, 5000} x WAL {off, on} — 12 configurations, each measured twice
+(a throughput/latency pass without `tracemalloc`, and a separate memory
+pass with `tracemalloc` + `psutil` RSS sampling, each its own subprocess).
+Every number below is from that real run; anything beyond it is labeled
+EXTRAPOLATED.
+
+1. **`query_by_object`'s `label` filter does a full table scan, not an
+   index search** — proven by real `EXPLAIN QUERY PLAN` output
+   (`SCAN detections`, not `SEARCH ... USING INDEX idx_detections_label`).
+   Root cause: `_resolve_label_clause` wraps both sides in `LOWER(...)`
+   for case-insensitive matching, and SQLite's planner can't use a plain
+   column index for a function-wrapped comparison. Measured impact: at
+   100,000 frames, `query_by_object(label=...)` warm p50 is
+   **230-390ms**, vs. **17-21ms** at 10,000 frames — roughly 15-20x
+   slower for a 10x data increase (worse than linear), exactly what a
+   full scan predicts. **Not fixed in this part** — the fix (a
+   `COLLATE NOCASE` column, or a functional/expression index) changes
+   `detections`' schema and is out of scope here; documented as a
+   concrete, measured limitation, not a general caveat. See
+   `tests/test_frame_index.py::test_explain_query_by_object_matches_real_sql_builder`
+   and `docs/TESTING.md`.
+2. **`activity`/`color`/`make`/`model`/`vehicle_type`/`zone` have no
+   index at all** on `detections` (only `label` and `timestamp` do) —
+   `query_by_object(activity=...)` genuinely has no index to use
+   regardless of the `LOWER()` issue above. Measured: activity-filtered
+   queries cost **75-108ms warm p50 at 100,000 frames** vs. **5.5-10.7ms
+   at 10,000** (~8-14x for 10x data). `query_by_time`, by contrast
+   (which *does* have a real, usable index), scales much closer to
+   linear: **19-28ms at 100,000** vs. **3.0-3.5ms at 10,000** (~7-9x for
+   10x data). Full-text search (`search_text`) falls in between
+   (**86-200ms at 100,000** vs. **6.9-17ms at 10,000**, ~10-15x) — FTS5's
+   own index helps, but joining matched rowids back to `frames` and
+   there being no equivalent of a composite "time + text" index still
+   costs more than the pure timestamp-range case.
+3. **Batch size barely changes ingest throughput, but changes peak
+   memory a lot.** Across 50/500/5000, ingest stayed in the same rough
+   **2,500-4,200 frames/s** band at both N — the per-row `execute()` loop
+   inside `add_frames_batch` (one statement per row, not a bulk
+   `executemany`/multi-row `INSERT`) dominates cost regardless of how
+   many rows share one commit. But `tracemalloc` peak went from
+   **~750KB-1.6MB at batch_size=50** to **~12.8-13.5MB at batch_size=5000**
+   (RSS peak: ~40MB -> ~62-65MB) — `Pipeline` buffers a full chunk's
+   frames/detections/events/alerts in memory before each flush, so a
+   larger batch trades more peak memory for no measured throughput
+   benefit at this scale. **Guidance: prefer a smaller batch_size for a
+   memory-constrained deployment** — there's no measured throughput cost
+   to doing so here.
+4. **WAL mode's effect on ingest throughput was inconsistent and small**
+   — sometimes faster (e.g. N=10,000, batch=50: 2,930 -> 3,710 frames/s,
+   +27%), sometimes slower (e.g. N=100,000, batch=500: 3,283 -> 2,725
+   frames/s, -17%) across otherwise-identical runs. Not a measured,
+   reliable win either way for this single-writer, single-reader
+   workload — plausibly because WAL's main benefit (readers not blocking
+   writers) isn't exercised here at all (nothing reads concurrently with
+   ingest). WAL sidecar files (`-wal`/`-shm`) measured 0 bytes at the
+   point of measurement in every run — SQLite auto-checkpoints (merges
+   the WAL back into the main file) on a clean connection close, so WAL
+   mode's steady-state disk footprint was no different from rollback-
+   journal mode in this single-process, clean-shutdown workload.
+5. **Ingest throughput itself scaled roughly linearly** (no measured
+   superlinear degradation from 10,000 to 100,000 frames in one
+   database) and **DB file size scaled linearly** (~3.5MB at 10,000,
+   ~34.8-35.4MB at 100,000 — ~10x data, ~10x size, no index-bloat
+   surprise). The real bottleneck at this scale is query latency on
+   unindexed/function-defeated filters (#1/#2 above), not raw ingest.
+6. **EXTRAPOLATED, not measured**: linearly projecting from the real
+   10,000/100,000-frame numbers above (~3.5MB and ~35MB respectively,
+   ~3,000 frames/s), 1,000,000 frames in one database would project to
+   roughly **~350MB** and **~5-6 minutes** of ingest -- this specific
+   number was never run and is stated only to make clear that any figure
+   beyond the real 10,000/100,000 runs above is a projection, not a
+   measurement. The unindexed-query bottlenecks (#1/#2) would almost
+   certainly get *worse* than this linear projection at that size, since
+   their cost already grew faster than linear from 10,000 to 100,000. A
+   real multi-million-frame run, or a genuinely concurrent multi-reader
+   workload, would be needed to say anything more than this about
+   mega-scale or WAL's read-concurrency benefit specifically.
+
+### What changes for many drones/streams
+
+- **Time-partitioned DBs, extended to also partition by drone.** The
+  existing "rotate by simulated day" design already assumes one DB per
+  run; a real multi-drone deployment needs one DB (or schema) per
+  drone *and* per time window, since today's `entities` table assumes a
+  single drone's view is authoritative — merging several drones' entity
+  identities into one shared view is a real design problem (same vehicle
+  seen by two drones), not solved by partitioning alone.
+- **An async ingestion queue** decoupling frame capture/analysis from DB
+  writes becomes the right design once per-frame *analysis* (not DB
+  I/O) is the real bottleneck — exactly the case once a real VLM is in
+  the loop: Part 9's own measured BLIP latency (hundreds of ms/frame on
+  CPU) dwarfs anything measured here for the DB layer (single-digit ms
+  to a few hundred ms even at the worst-case 100,000-frame unindexed
+  query, and a few hundred microseconds per *ingested* frame). A queue
+  lets several drones' analysis run in parallel while a single writer
+  (or a few, time-partitioned) still owns each DB file.
+- **Retention/archival policy.** Old time-partitions need a defined
+  lifecycle (archive to cold storage, or delete) — not built here, since
+  this prototype never runs long enough to need it, but a real
+  deployment would need one from day one given DB size scales linearly
+  with frame count (#5 above).
+- **FTS5 maintenance cost.** `frames_fts` is a standalone (not
+  external-content) FTS5 table, populated by a separate `INSERT` at
+  write time (see `_build_fts_content`) — this duplicates every frame's
+  indexed text into the FTS table's own storage. At real scale, an
+  external-content FTS5 table (referencing `frames` directly instead of
+  duplicating its text) would reduce that duplication, at the cost of
+  needing `INSERT`/`UPDATE`/`DELETE` triggers to keep it in sync instead
+  of the current explicit, manual write.
+- **Beyond SQLite.** A real multi-drone, multi-writer deployment needs a
+  database built for concurrent writers (Postgres/TimescaleDB, not
+  SQLite's single-writer model), a message queue for many simultaneous
+  streams, object storage for raw video/images (never built here — only
+  synthetic text descriptions and, in Part 9, locally-decoded video
+  frames), and a real vector index for semantic (not just keyword/FTS5)
+  search, consistent with this document's own existing FTS5-is-not-
+  semantic caveat above.
+
+### Known limitation: out-of-order `FrameSource` input is not rejected
+
+`Pipeline`/`EntityTracker` have no monotonicity check on the frames a
+`FrameSource` yields. `Simulator` always sorts by timestamp before
+yielding, so this never shows up through the normal `dsa run
+<scenario.json>` path. But `EntityTracker.update()`'s day-wrap detection
+(`now_s < self._last_frame_ts_s`) triggers on *any* backward time step,
+regardless of cause — a custom `FrameSource` (not `Simulator`) that
+delivers genuinely out-of-order frames would silently reset
+`visits_today_count` for every tracked entity, corrupting
+`repeat_vehicle_entry`'s day-scoped counting, and would also corrupt
+`AlertEngine`'s cooldown/streak timers (which treat a negative elapsed
+time as a day-wrap too). Proven directly by
+`tests/test_scenario_robustness.py::test_desired_out_of_order_frames_do_not_corrupt_visits_today_count`,
+written as an `xfail(strict=True)` asserting the *desired* (correct)
+behavior — it fails today by design, documenting the gap rather than
+hiding or silently fixing it. A real fix would need `Pipeline` (or
+`EntityTracker`) to validate monotonicity itself, independent of which
+`FrameSource` is in use — out of scope for this part.
 
 ## Self-Critique — Weaknesses & Tradeoffs
 

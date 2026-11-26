@@ -78,31 +78,13 @@ _SCORED_FIELDS = ("color", "vehicle_type", "activity")
 def run_text_dimension() -> dict[str, Any]:
     """Rule-based analyzer accuracy on tests/data/heldout_descriptions.json.
     No VLM import at all -- this dimension never needs requirements-vlm.txt.
+    The actual TP/FP/FN scoring logic lives in `_text_eval.score_descriptions_file`
+    (Part 10), shared with scripts/eval_blind.py so there's exactly one
+    matching implementation, not two that could drift.
     """
-    from dsa.analyzer.rule_analyzer import RuleBasedAnalyzer
-    from dsa.models import Frame, Telemetry
+    from _text_eval import score_descriptions_file
 
-    analyzer = RuleBasedAnalyzer()
-    entries = json.loads(HELDOUT_PATH.read_text(encoding="utf-8"))
-    tp = fp = fn = 0
-    for i, entry in enumerate(entries, start=1):
-        telemetry = Telemetry(
-            timestamp="00:00:00", location=entry["location"], lat=0.0, lon=0.0, altitude=0.0, battery=90.0
-        )
-        frame = Frame(frame_id=i, timestamp="00:00:00", telemetry=telemetry, description=entry["description"])
-        actual = analyzer.analyze(frame)
-        remaining = list(actual)
-        for exp in entry["expected"]:
-            found = next((a for a in remaining if a.label == exp["label"] and a.zone == exp["zone"]), None)
-            if found is not None:
-                tp += 1
-                remaining.remove(found)
-            else:
-                fn += 1
-        fp += len(remaining)
-    precision = tp / (tp + fp) if (tp + fp) else 1.0
-    recall = tp / (tp + fn) if (tp + fn) else 1.0
-    return {"n": len(entries), "tp": tp, "fp": fp, "fn": fn, "precision": precision, "recall": recall}
+    return score_descriptions_file(HELDOUT_PATH)
 
 
 # -- (b) real clip dimension --------------------------------------------------

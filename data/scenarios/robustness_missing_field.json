@@ -1,0 +1,14 @@
+{
+  "scenario_name": "robustness_missing_field",
+  "description": "A single frame missing the required 'battery' field. Confirms Simulator raises a clear ScenarioError naming the frame_id, rather than crashing with a raw KeyError traceback.",
+  "frames": [
+    {
+      "timestamp": "09:00:00",
+      "location": "Front Yard",
+      "lat": 37.4220,
+      "lon": -122.0842,
+      "altitude": 15.0,
+      "description": "Front yard quiet."
+    }
+  ]
+}

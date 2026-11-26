@@ -101,6 +101,19 @@ CREATE TABLE IF NOT EXISTS episode_zone_counts (
 -- This is NOT the durable, append-only "alerts" store described in
 -- docs/ARCHITECTURE.md's Storage Schema (that table isn't built yet) --
 -- it's a small, bounded buffer, full-replaced on every snapshot.
+--
+-- Part 10: entity_id is deliberately NOT a foreign key to entities(id)
+-- (a real FK was tried originally and removed after scripts/benchmark.py
+-- surfaced a real bug at realistic frame counts: EntityTracker.snapshot_to
+-- writes entities and recent_alerts as two SEPARATE transactions, in that
+-- order; on the run's *second* snapshot cycle, save_entities_snapshot's
+-- DELETE FROM entities fails with a FOREIGN KEY constraint violation
+-- against recent_alerts rows still referencing a vehicle entity_id from
+-- the FIRST snapshot cycle, since save_alerts_snapshot hasn't replaced
+-- them yet. Night_patrol.json/normal_day.json never triggered this --
+-- both are short enough that snapshot_to only ever ran once per test, at
+-- final close. Same reasoning as events/alerts below, just missed here
+-- originally.
 CREATE TABLE IF NOT EXISTS recent_alerts (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     timestamp  TEXT NOT NULL,
@@ -108,21 +121,21 @@ CREATE TABLE IF NOT EXISTS recent_alerts (
     rule       TEXT NOT NULL,
     message    TEXT NOT NULL,
     frame_id   INTEGER NOT NULL,
-    entity_id  INTEGER REFERENCES entities(id)
+    entity_id  INTEGER
 );
 
 -- Part 7: durable, append-only logs -- unlike recent_alerts above (a
 -- bounded, full-replaced Context Memory buffer), these grow with the run
 -- and are never replaced, only appended to (Pipeline.frames()).
 --
--- entity_id is NOT a foreign key to entities(id) here (unlike
--- recent_alerts.entity_id above): entities is a periodic, full-replace
--- Context Memory snapshot (EntityTracker.snapshot_to, every
--- snapshot_every frames), while events/alerts are appended every chunk --
--- an entity_id can legitimately be referenced here well before the next
--- snapshot ever writes that entity's row, so a real FK would spuriously
--- fail. It's still the same TrackedEntity.entity_id value, just not
--- enforced by SQLite.
+-- entity_id is NOT a foreign key to entities(id) here either, for the
+-- same reason now documented on recent_alerts above: entities is a
+-- periodic, full-replace Context Memory snapshot (EntityTracker.
+-- snapshot_to, every snapshot_every frames), while events/alerts are
+-- appended every chunk -- an entity_id can legitimately be referenced
+-- here well before the next snapshot ever writes that entity's row, so
+-- a real FK would spuriously fail. It's still the same
+-- TrackedEntity.entity_id value, just not enforced by SQLite.
 CREATE TABLE IF NOT EXISTS events (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     timestamp  TEXT NOT NULL,
@@ -203,7 +216,7 @@ def _escape_fts5_query(query: str) -> str:
 class FrameIndex:
     """SQLite-backed frame/detections store with FTS5 text search."""
 
-    def __init__(self, db_path: str | Path = ":memory:") -> None:
+    def __init__(self, db_path: str | Path = ":memory:", wal: bool = False) -> None:
         # check_same_thread=False (Part 8): LangGraph's tool-calling node
         # (src/dsa/agent/online.py) runs each tool call -- even a single
         # synchronous one -- via a ThreadPoolExecutor worker thread, not
@@ -219,6 +232,13 @@ class FrameIndex:
         self._conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA foreign_keys = ON")
+        if wal:
+            # opt-in only (Part 10 benchmark) -- default stays today's
+            # rollback-journal mode, unchanged, per project convention of
+            # not silently changing an existing default. WAL mode is
+            # persisted on the db file itself (via `-wal`/`-shm` sidecars),
+            # not per-connection.
+            self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(_SCHEMA_SQL)
         self._conn.commit()
 
@@ -354,16 +374,29 @@ class FrameIndex:
         ).fetchall()
         return [self._row_to_detection(row) for row in rows]
 
+    @staticmethod
+    def _build_query_by_time_sql(start: str, end: str) -> tuple[str, list[object]]:
+        return (
+            "SELECT * FROM frames WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp",
+            [start, end],
+        )
+
     def query_by_time(self, start: str, end: str) -> list[Frame]:
         """Frames with `start <= timestamp <= end` (inclusive both ends)."""
-        rows = self._conn.execute(
-            "SELECT * FROM frames WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp",
-            (start, end),
-        ).fetchall()
+        sql, params = self._build_query_by_time_sql(start, end)
+        rows = self._conn.execute(sql, params).fetchall()
         return [self._row_to_frame(row) for row in rows]
 
-    def query_by_object(
-        self,
+    def explain_query_by_time(self, start: str, end: str) -> list[str]:
+        """`EXPLAIN QUERY PLAN` for the *exact* SQL `query_by_time` runs
+        (same builder, so this can never drift from the real query) --
+        used by scripts/benchmark.py and tests/test_frame_index.py to prove
+        `idx_frames_timestamp` is actually used, not a full table scan."""
+        sql, params = self._build_query_by_time_sql(start, end)
+        return self._explain(sql, params)
+
+    @staticmethod
+    def _build_query_by_object_sql(
         label: str | None = None,
         color: str | None = None,
         make: str | None = None,
@@ -373,16 +406,7 @@ class FrameIndex:
         zone: str | None = None,
         start: str | None = None,
         end: str | None = None,
-    ) -> list[Frame]:
-        """Frames with at least one detection matching all given filters
-        (all optional, AND-combined), optionally within [start, end].
-
-        `label` is resolved semantically (see `_resolve_label_clause`):
-        it matches the literal `label` column, `vehicle_type`, `make`, OR
-        `model` -- so `label="truck"` finds a vehicle detection whose
-        `vehicle_type` is "truck" even though its `label` column is
-        "vehicle". The other filters remain plain equality.
-        """
+    ) -> tuple[str, list[object]]:
         clauses: list[str] = []
         params: list[object] = []
         if label is not None:
@@ -413,8 +437,67 @@ class FrameIndex:
             "JOIN detections ON detections.frame_id = frames.id "
             f"WHERE {where} ORDER BY frames.timestamp"
         )
+        return sql, params
+
+    def query_by_object(
+        self,
+        label: str | None = None,
+        color: str | None = None,
+        make: str | None = None,
+        model: str | None = None,
+        vehicle_type: str | None = None,
+        activity: str | None = None,
+        zone: str | None = None,
+        start: str | None = None,
+        end: str | None = None,
+    ) -> list[Frame]:
+        """Frames with at least one detection matching all given filters
+        (all optional, AND-combined), optionally within [start, end].
+
+        `label` is resolved semantically (see `_resolve_label_clause`):
+        it matches the literal `label` column, `vehicle_type`, `make`, OR
+        `model` -- so `label="truck"` finds a vehicle detection whose
+        `vehicle_type` is "truck" even though its `label` column is
+        "vehicle". The other filters remain plain equality.
+        """
+        sql, params = self._build_query_by_object_sql(
+            label, color, make, model, vehicle_type, activity, zone, start, end
+        )
         rows = self._conn.execute(sql, params).fetchall()
         return [self._row_to_frame(row) for row in rows]
+
+    def explain_query_by_object(
+        self,
+        label: str | None = None,
+        color: str | None = None,
+        make: str | None = None,
+        model: str | None = None,
+        vehicle_type: str | None = None,
+        activity: str | None = None,
+        zone: str | None = None,
+        start: str | None = None,
+        end: str | None = None,
+    ) -> list[str]:
+        """`EXPLAIN QUERY PLAN` for the *exact* SQL `query_by_object` runs
+        for these same filters (same builder -- see `explain_query_by_time`'s
+        docstring for why this matters)."""
+        sql, params = self._build_query_by_object_sql(
+            label, color, make, model, vehicle_type, activity, zone, start, end
+        )
+        return self._explain(sql, params)
+
+    @staticmethod
+    def _build_search_text_sql(query: str) -> tuple[str, list[object]] | None:
+        escaped = _escape_fts5_query(query)
+        if not escaped:
+            return None
+        return (
+            "SELECT frames.* FROM frames_fts "
+            "JOIN frames ON frames.id = frames_fts.rowid "
+            "WHERE frames_fts MATCH ? "
+            "ORDER BY frames.timestamp",
+            [escaped],
+        )
 
     def search_text(self, query: str) -> list[Frame]:
         """Full-text search over each frame's description + detection
@@ -427,17 +510,31 @@ class FrameIndex:
         relevance ranking. See `_escape_fts5_query` and INDEXING_NOTES.md
         for how special characters in `query` are handled safely.
         """
-        escaped = _escape_fts5_query(query)
-        if not escaped:
+        built = self._build_search_text_sql(query)
+        if built is None:
             return []
-        rows = self._conn.execute(
-            "SELECT frames.* FROM frames_fts "
-            "JOIN frames ON frames.id = frames_fts.rowid "
-            "WHERE frames_fts MATCH ? "
-            "ORDER BY frames.timestamp",
-            (escaped,),
-        ).fetchall()
+        sql, params = built
+        rows = self._conn.execute(sql, params).fetchall()
         return [self._row_to_frame(row) for row in rows]
+
+    def explain_search_text(self, query: str) -> list[str]:
+        """`EXPLAIN QUERY PLAN` for the *exact* SQL `search_text` runs for
+        this query (same builder -- see `explain_query_by_time`'s docstring
+        for why this matters). Returns `[]` for an empty/whitespace-only
+        query, matching `search_text`'s own short-circuit."""
+        built = self._build_search_text_sql(query)
+        if built is None:
+            return []
+        sql, params = built
+        return self._explain(sql, params)
+
+    def _explain(self, sql: str, params: list[object]) -> list[str]:
+        """`EXPLAIN QUERY PLAN <sql>` -- one formatted string per plan row,
+        e.g. "SEARCH frames USING INDEX idx_frames_timestamp (...)" or
+        "SCAN frames" (a full table scan). Shared by all three `explain_*`
+        methods above."""
+        rows = self._conn.execute(f"EXPLAIN QUERY PLAN {sql}", params).fetchall()
+        return [row["detail"] for row in rows]
 
     def count_by_label(self) -> dict[str, int]:
         rows = self._conn.execute("SELECT label, COUNT(*) AS n FROM detections GROUP BY label").fetchall()

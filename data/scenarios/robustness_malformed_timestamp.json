@@ -1,0 +1,15 @@
+{
+  "scenario_name": "robustness_malformed_timestamp",
+  "description": "A single frame with an invalid timestamp string ('25:00:00' -- not a valid 24h HH:MM:SS value). Confirms Simulator raises a clear ScenarioError identifying this file, rather than crashing with a raw traceback or silently accepting the bad value.",
+  "frames": [
+    {
+      "timestamp": "25:00:00",
+      "location": "Front Yard",
+      "lat": 37.4220,
+      "lon": -122.0842,
+      "altitude": 15.0,
+      "battery": 90.0,
+      "description": "Front yard quiet."
+    }
+  ]
+}

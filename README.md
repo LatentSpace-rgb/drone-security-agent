@@ -17,6 +17,13 @@ Optional vision/ML extras (only needed for parts that say so):
 pip install -r requirements-vlm.txt
 ```
 
+Optional dev/QA tooling (coverage reporting, `scripts/benchmark.py`'s
+memory measurement — not needed to run the agent itself):
+
+```
+pip install -r requirements-dev.txt
+```
+
 ## Layout
 
 - `src/dsa/` — the `dsa` package (all feature code lives here)
@@ -29,6 +36,12 @@ pip install -r requirements-vlm.txt
 
 ```
 pytest
+```
+
+With coverage (requires `requirements-dev.txt`, see above):
+
+```
+pytest --cov=dsa --cov-report=term-missing
 ```
 
 ## CLI

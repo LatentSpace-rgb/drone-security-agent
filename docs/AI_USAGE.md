@@ -2113,3 +2113,169 @@ Review / customize:
   somehow measures BLIP's label/color/etc. accuracy differently for the
   same configuration, the table will show only the newest number, with
   no "carried forward" fallback for those specific fields.
+
+## Part 10 — QA and scalability (2026-11-26)
+
+What was generated:
+- **`scripts/benchmark.py`**: generates N synthetic frames lazily
+  (`generate_synthetic_frames`/`SyntheticFrameSource`, no giant JSON file
+  on disk), seeded and built from `config/vocab.yaml`'s real zones/
+  colors/makes-models/activity phrasing so the real `RuleBasedAnalyzer`
+  and `EntityTracker` do genuine work every frame, not a raw-insert-only
+  benchmark. Runs the real `Pipeline` into a real on-disk SQLite file.
+  Per your review: each (N, batch_size, WAL) configuration runs as its
+  own subprocess via `--run-one` (isolates peak RSS per configuration),
+  and throughput/query-latency vs. memory are measured in two separate
+  passes (`--pass perf` / `--pass memory` — `tracemalloc` would itself
+  skew the throughput timing if active during that pass). Query latency
+  uses a *different* parameter per repeated call (varied time windows/
+  labels/FTS terms), reporting cold (first call) vs. warm p50/p95
+  separately. `EXPLAIN QUERY PLAN` is captured via three new, tiny,
+  additive `FrameIndex` methods (`explain_query_by_time`/
+  `explain_query_by_object`/`explain_search_text`) built from a
+  behavior-preserving refactor that extracts each real query's SQL-
+  building into a shared private helper, so the explained plan can never
+  drift from the real query. Results persist as timestamped JSON under
+  `docs/benchmarks/` (committed evidence, **not** gitignored — only the
+  working `.db`/`-wal`/`-shm` files are, and are cleaned up after each
+  run); `docs/BENCHMARKS.md` is regenerated from everything persisted.
+- **`FrameIndex.wal=`** (opt-in, default unchanged) and the three
+  `explain_*` methods, in `src/dsa/index/frame_index.py` — both
+  additive, existing behavior/tests unaffected.
+- **A real, previously-undiscovered bug, found and fixed**: the
+  benchmark's large-N run hit a genuine `FOREIGN KEY constraint failed`
+  crash on the *second* Context Memory snapshot cycle of any run with a
+  vehicle-entity-referencing alert (e.g. `repeat_vehicle_entry`).
+  `night_patrol.json`/`normal_day.json` never triggered this — both
+  finish in a single snapshot cycle at the default `snapshot_every=100`.
+  Root cause and fix are written up in `docs/ARCHITECTURE.md`'s Storage
+  Schema section: `recent_alerts.entity_id`'s `REFERENCES entities(id)`
+  was removed, for the same reason already documented (but, it turns
+  out, not actually applied) for `events`/`alerts`. Regression test:
+  `tests/test_pipeline.py::test_many_snapshot_cycles_with_entity_referencing_alert_do_not_crash`.
+  This was not anticipated in the plan — found by actually running the
+  benchmark at realistic scale, exactly what Part 10 is for.
+- **New scenarios** under `data/scenarios/`: `dynamic.json` (dense,
+  interleaved persons/vehicles, rapid zone changes — stresses Context
+  Memory's identity matching under concurrency), `emergency.json`
+  (critical battery + restricted-zone intrusion together, "low
+  visibility" as descriptive text only per your direct confirmation, not
+  a new rule), `robustness_edge_cases.json` (out-of-order file entries,
+  an exact duplicate frame, an empty description — all load and run
+  successfully), `robustness_malformed_timestamp.json`/
+  `robustness_missing_field.json` (must fail to load, clearly). Per your
+  review: every expected alert/event/entity count in the new test files
+  (`tests/test_scenario_dynamic.py`, `tests/test_scenario_emergency.py`,
+  `tests/test_scenario_robustness.py`) was derived by hand from
+  `config/alert_rules.yaml`/`config/memory.yaml`'s real thresholds
+  *before* running the code — every one matched on the first real run
+  (no expectations were adjusted to match actual output).
+- **The documented-but-real out-of-order `FrameSource` gap**: a
+  dedicated Pipeline-level test (bypassing `Simulator`) proves a
+  non-`Simulator` `FrameSource` delivering out-of-order frames silently
+  resets `visits_today_count` via a spurious day-wrap. Written as
+  `@pytest.mark.xfail(strict=True)` asserting the *desired* (correct)
+  behavior, per your review — it fails today by design; an unexpected
+  pass would itself fail the suite, flagging that the gap was fixed and
+  the marker should be removed. Documented in `docs/ARCHITECTURE.md`.
+- **`docs/TESTING.md`** (new): a QA matrix mapping `docs/Assignment.md`'s
+  5 Core Requirements and 4 weighted Assessment Metrics to the real test
+  files/functions that cover them (enumerated via `pytest --collect-only`,
+  not approximated), a real `pytest-cov` coverage report (94% total, per-
+  module breakdown), and an honest "not covered" list (the online agent
+  path, the real VLM path, the out-of-order gap, and the newly-found
+  `query_by_object` full-table-scan issue below).
+- **`scripts/eval_blind.py`** + **`scripts/_text_eval.py`**: the TP/FP/FN
+  scoring logic shared between `compare_analyzers.py`'s existing text
+  dimension and this new script was extracted into
+  `scripts/_text_eval.py::score_descriptions_file(path)` (no behavior
+  change to `compare_analyzers.py`). `eval_blind.py` takes `--path`
+  (required, no default) and never reads or creates the blind file
+  itself — confirmed directly: it errors clearly on a missing path and
+  `tests/data/blind_descriptions.json` still doesn't exist.
+- **`requirements-dev.txt`** (new): `pytest-cov` (a real coverage number
+  was explicitly requested) and `psutil` (OS-level peak RSS, your choice
+  over `tracemalloc`-only) — kept separate from `requirements.txt` per
+  your review, with a `README.md` setup mention.
+
+Design decisions made in this part:
+- **A second real finding from the benchmark itself**: `EXPLAIN QUERY
+  PLAN` on `query_by_object(label=...)` shows `SCAN detections`, not an
+  index search — `_resolve_label_clause`'s `LOWER(...)` wrapping defeats
+  `idx_detections_label`. Measured impact in `docs/BENCHMARKS.md`: 230-
+  390ms warm p50 at 100,000 frames vs. 17-21ms at 10,000 (worse than
+  linear for 10x the data). **Not fixed** — the fix changes `detections`'
+  schema (a `COLLATE NOCASE` column or functional index), out of scope
+  here; documented as a concrete, measured bottleneck in
+  `docs/ARCHITECTURE.md`'s Scalability Notes, with a dedicated passing
+  regression test added only for the *time-range* query (which does use
+  its index correctly) per your explicit request, not for this one.
+- Calibration before the full run: one small (N=1,000) run projected the
+  full 12-configuration, 24-subprocess matrix at ~8 minutes (separating
+  fixed per-subprocess startup overhead from the real per-frame ingest
+  rate — my first version of this math conflated the two and projected
+  ~53 minutes, caught before running the real matrix). ~8 minutes was
+  reasonable, so I ran the real thing rather than trimming it.
+- An operational note, not a code issue: my first attempt to run the
+  full matrix in the background mixed shell `&` backgrounding with the
+  tool's own background-tracking, so the tracked "command" returned
+  immediately while the real `benchmark.py` process kept running
+  untracked. Caught by checking `docs/benchmarks/`'s file count against
+  the process's actual PID rather than trusting the premature
+  "completed" notification; re-monitored correctly from there. Mentioned
+  here only because it's a real lesson about this session's own tooling,
+  not a change to anything in the repo.
+
+Real pytest output (`-m "not slow"`, with coverage):
+```
+TOTAL                                2279    142    94%
+372 passed, 1 skipped, 1 deselected, 1 xfailed
+```
+(up from 343 passed before this part — 29 new tests across
+`tests/test_frame_index.py` (wal=/explain_*), `tests/test_pipeline.py`
+(the FK regression), `tests/test_benchmark.py`,
+`tests/test_scenario_dynamic.py`, `tests/test_scenario_emergency.py`,
+`tests/test_scenario_robustness.py`; the 1 xfailed is the out-of-order
+gap, expected.)
+
+Real `scripts/benchmark.py` full-matrix output: all 12 configurations
+ran for real (not a subset) — see `docs/BENCHMARKS.md` for every number,
+and `docs/ARCHITECTURE.md`'s Scalability Notes for the findings derived
+from them (query-latency scaling, batch-size-vs-memory tradeoff, WAL's
+inconclusive effect here, linear ingest/DB-size scaling).
+
+Review / customize:
+- The synthetic generator's alert-worthy-condition rate (a repeating
+  battery sawtooth, roughly 5% "unknown"-tagged detections, zones/
+  activities cycling via a seeded RNG) was my own design choice to
+  guarantee non-trivial `AlertEngine`/`EntityTracker` work at scale — not
+  tuned to match any particular real-world alert rate. If you want the
+  benchmark's alert *volume* to be more representative of your actual
+  expected deployment rate, tell me the target and I'll adjust the
+  generator, not just note it.
+- `docs/benchmarks/`'s 12 real JSON files and `docs/BENCHMARKS.md` are
+  new, untracked files — review before committing, same as everything
+  else in this part (nothing was committed).
+- The `query_by_object` full-scan finding (and the no-index-on-activity/
+  color/etc. one) are real, measured limitations now documented, not
+  fixed — worth a deliberate decision from you on whether/when to
+  address them, since the fix is a schema change.
+
+Assignment requirements/metrics satisfied (per `docs/Assignment.md`):
+- Core Requirement 4 (Cross-Domain/Indexing) — `scripts/benchmark.py` +
+  `tests/test_frame_index.py`'s new `explain_*`/`wal=` tests prove the
+  frame-by-frame index is real and queryable at scale, with indexes
+  verified (and, where absent, honestly reported) via `EXPLAIN QUERY
+  PLAN`, not assumed.
+- Core Requirement 5 (QA & Testing) — the whole of this part:
+  `docs/TESTING.md`'s QA matrix, real coverage number, new scenario
+  tests with hand-derived-first expectations, and the blind-eval script.
+- Contributes to "Reasoning & Scalability" (25%) — real measured
+  bottlenecks and scaling behavior in `docs/ARCHITECTURE.md`, not
+  speculative; the out-of-order gap documented and proven rather than
+  silently patched.
+- Contributes to "Correctness & Model Performance" (25%) — the new
+  scenario tests' exact alert/event/entity assertions, all matching
+  hand-derived expectations on the first real run.
+- Contributes to "Documentation & Code Quality" (20%) — `docs/TESTING.md`,
+  the expanded Scalability Notes, and the real coverage number.

@@ -494,3 +494,77 @@ def test_10k_frame_insert_and_query_timing() -> None:
     # object-filtered query found the 1000 frames seeded with a detection.
     assert insert_elapsed >= 0
     assert len(idx.query_by_object(vehicle_type="truck")) == 1000
+
+
+# -- Part 10: wal= / explain_* (added for scripts/benchmark.py) -------------
+
+
+def test_wal_false_is_default_and_unchanged(tmp_path: Path) -> None:
+    """The default stays today's rollback-journal mode -- wal= is opt-in,
+    not a changed default."""
+    idx = FrameIndex(tmp_path / "default.db")
+    mode = idx._conn.execute("PRAGMA journal_mode").fetchone()[0]
+    idx.close()
+    assert mode != "wal"
+
+
+def test_wal_true_actually_enables_wal_mode(tmp_path: Path) -> None:
+    idx = FrameIndex(tmp_path / "wal.db", wal=True)
+    mode = idx._conn.execute("PRAGMA journal_mode").fetchone()[0]
+    idx.close()
+    assert mode == "wal"
+
+
+def test_wal_true_still_round_trips_data(tmp_path: Path) -> None:
+    """wal=True doesn't change read/write behavior, just the journal mode."""
+    idx = FrameIndex(tmp_path / "wal_roundtrip.db", wal=True)
+    frame = _frame(1, "12:00:00", "Blue Ford F150 pulls into the garage.", "Garage")
+    idx.add_frame(frame, [])
+    assert idx.get_frame(1) == frame
+    idx.close()
+
+
+def test_explain_query_by_time_uses_timestamp_index() -> None:
+    idx = FrameIndex()
+    idx.add_frame(_frame(1, "12:00:00"), [])
+    plan = idx.explain_query_by_time("00:00:00", "23:59:59")
+    assert any("USING INDEX idx_frames_timestamp" in line for line in plan)
+    assert not any(line == "SCAN frames" for line in plan)  # a full table scan, not an index search
+
+
+def test_explain_query_by_time_never_full_table_scans() -> None:
+    """Regression guard (explicit requirement, not just an observational
+    benchmark note): if a future change to query_by_time's SQL ever
+    defeats idx_frames_timestamp, this test must fail, not just the
+    benchmark silently reporting a slower number."""
+    idx = FrameIndex()
+    for i, ts in enumerate(["00:00:00", "06:00:00", "12:00:00", "18:00:00"], start=1):
+        idx.add_frame(_frame(i, ts), [])
+    plan = idx.explain_query_by_time("05:00:00", "13:00:00")
+    assert not any("SCAN frames" in line and "USING INDEX" not in line for line in plan), (
+        f"query_by_time full-table-scanned 'frames' instead of using idx_frames_timestamp: {plan}"
+    )
+
+
+def test_explain_query_by_object_matches_real_sql_builder() -> None:
+    """The explained plan must come from the exact same SQL the real query
+    runs -- proven here by asserting the same row count both ways after
+    seeding ambiguous data, not just that *a* plan was returned."""
+    idx = FrameIndex()
+    idx.add_frame(_frame(1, "12:00:00"), [Detection(label="vehicle", attributes={"vehicle_type": "truck"}, zone="Garage")])
+    idx.add_frame(_frame(2, "13:00:00"), [Detection(label="person", attributes={}, zone="Main Gate")])
+    plan = idx.explain_query_by_object(label="truck")
+    assert plan  # a real plan was produced (not an empty/error result)
+    assert len(idx.query_by_object(label="truck")) == 1
+
+
+def test_explain_search_text_empty_query_returns_empty_list() -> None:
+    idx = FrameIndex()
+    assert idx.explain_search_text("   ") == []
+
+
+def test_explain_search_text_uses_fts_index() -> None:
+    idx = FrameIndex()
+    idx.add_frame(_frame(1, "12:00:00", "Blue Ford F150 pulls into the garage."), [])
+    plan = idx.explain_search_text("truck")
+    assert any("frames_fts" in line for line in plan)

@@ -1,0 +1,57 @@
+{
+  "scenario_name": "robustness_edge_cases",
+  "description": "A scenario that must load and run successfully despite: entries appearing out of chronological order in the file (confirming Simulator's existing stable re-sort by timestamp), an exact duplicate frame (same timestamp/location/description appearing twice, confirming Context Memory absorbs it into the same visit rather than double-counting), and an empty description (confirming the Analyzer produces zero detections, not an error). Frame entries are deliberately listed out of time order below.",
+  "frames": [
+    {
+      "timestamp": "09:02:00",
+      "location": "Front Yard",
+      "lat": 37.4220,
+      "lon": -122.0842,
+      "altitude": 15.0,
+      "battery": 90.0,
+      "description": "Front yard quiet."
+    },
+    {
+      "timestamp": "09:00:00",
+      "location": "Main Gate",
+      "lat": 37.4219,
+      "lon": -122.0840,
+      "altitude": 14.0,
+      "battery": 90.4,
+      "description": "Gray Honda Civic parks near the main gate.",
+      "expected": [
+        {"label": "vehicle", "attributes": {"color": "gray", "make": "Honda", "model": "Civic", "activity": "parked"}, "zone": "Main Gate"}
+      ]
+    },
+    {
+      "timestamp": "09:00:00",
+      "location": "Main Gate",
+      "lat": 37.4219,
+      "lon": -122.0840,
+      "altitude": 14.0,
+      "battery": 90.4,
+      "description": "Gray Honda Civic parks near the main gate.",
+      "expected": [
+        {"label": "vehicle", "attributes": {"color": "gray", "make": "Honda", "model": "Civic", "activity": "parked"}, "zone": "Main Gate"}
+      ]
+    },
+    {
+      "timestamp": "09:01:00",
+      "location": "Garage",
+      "lat": 37.4221,
+      "lon": -122.0845,
+      "altitude": 12.0,
+      "battery": 90.2,
+      "description": ""
+    },
+    {
+      "timestamp": "09:03:00",
+      "location": "East Perimeter",
+      "lat": 37.4218,
+      "lon": -122.0835,
+      "altitude": 18.0,
+      "battery": 89.8,
+      "description": "East perimeter quiet."
+    }
+  ]
+}
