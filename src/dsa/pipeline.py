@@ -15,6 +15,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Protocol
 
 from dsa.alerts.engine import AlertEngine
 from dsa.analyzer.base import Analyzer
@@ -23,6 +24,18 @@ from dsa.index.frame_index import FrameIndex
 from dsa.memory.context import EntityTracker
 from dsa.models import Alert, Detection, Event, Frame
 from dsa.simulator import Simulator
+
+
+class FrameSource(Protocol):
+    """Anything Pipeline can stream frames from -- `Simulator` (scenario
+    JSON) and `dsa.video_source.VideoFrameSource` (Part 9, real video)
+    both satisfy this with no adapter needed, which is exactly the point:
+    everything downstream of "a Frame came out of an iterator" (Analyzer,
+    Context Memory, AlertEngine, FrameIndex, the agent) is unchanged
+    regardless of which frame source fed it.
+    """
+
+    def frames(self) -> Iterator[Frame]: ...
 
 
 class PipelineError(Exception):
@@ -106,8 +119,8 @@ class Pipeline:
 
     def __init__(
         self,
-        scenario_path: str | Path,
-        db_path: str | Path,
+        scenario_path: str | Path | None = None,
+        db_path: str | Path = ":memory:",
         analyzer: Analyzer | None = None,
         speed: float = 0.0,
         sleep: Callable[[float], None] | None = None,
@@ -118,14 +131,21 @@ class Pipeline:
         memory_config_path: Path | None = None,
         resume: bool = False,
         resume_after_frame_id: int | None = None,
+        frame_source: FrameSource | None = None,
     ) -> None:
+        if frame_source is None and scenario_path is None:
+            raise PipelineError("Pipeline needs either scenario_path or frame_source")
+        if frame_source is not None and scenario_path is not None:
+            raise PipelineError("Pipeline needs either scenario_path or frame_source, not both")
         if resume and str(db_path) != ":memory:" and not Path(db_path).exists():
             raise PipelineError(f"cannot resume: database does not exist: {db_path}")
 
         self._batch_size = batch_size
         self._snapshot_every = snapshot_every
         self._analyzer = analyzer or RuleBasedAnalyzer()
-        self._simulator = Simulator(Path(scenario_path), speed=speed, sleep=sleep)
+        self._frame_source: FrameSource = (
+            frame_source if frame_source is not None else Simulator(Path(scenario_path), speed=speed, sleep=sleep)
+        )
         self._index = FrameIndex(db_path)
         self._engine = AlertEngine(alert_rules_path)
 
@@ -197,7 +217,7 @@ class Pipeline:
         since_snapshot = 0
 
         try:
-            for frame in self._simulator.frames():
+            for frame in self._frame_source.frames():
                 if self._resume_after is not None and frame.frame_id <= self._resume_after:
                     continue
 

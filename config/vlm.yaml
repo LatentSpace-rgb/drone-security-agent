@@ -1,0 +1,27 @@
+# Optional VLM analyzer configuration (Part 9). Only consulted by
+# src/dsa/analyzer/vlm_analyzer.py and scripts/compare_analyzers.py --
+# never on the default (rule-based) path, per CLAUDE.md's offline-by-
+# default rule. Nothing here requires requirements-vlm.txt to be
+# installed just to read this file.
+
+model_name: Salesforce/blip-image-captioning-base
+device: cpu
+
+# BLIP's conditional-captioning mode: prefixing generation with this text
+# measurably reduces the base checkpoint's known junk-token artifact
+# (e.g. a caption starting "arafed ...") compared to unconditional
+# captioning -- see VLMAnalyzer's docstring. Caption cleaning (a second,
+# independent defense) still runs regardless.
+prompt: "a photo of"
+max_new_tokens: 30
+
+# Caption cache, keyed by sha256(image bytes + model_name + max_new_tokens
+# + prompt) -- a cache hit skips the model entirely, so re-runs are
+# instant. Already covered by .gitignore's `data/videos/*` pattern.
+cache_dir: data/videos/.caption_cache
+
+# Defaults for scripts/compare_analyzers.py and `dsa run --video`; all
+# overridable by CLI flags.
+default_fps: 1.0
+default_max_frames: 60
+default_downscale: 0.5

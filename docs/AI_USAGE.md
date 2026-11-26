@@ -1442,3 +1442,176 @@ Review / customize:
   mean either changing the tool's JSON shape (affecting the untested
   online path) or adding prompt instructions I can't verify against a
   real model; flagging it rather than guessing at a fix.
+
+---
+
+## Part 9 — Optional VLM analyzer (BLIP) on real video frames (2026-11-26)
+
+**Status up front, per your instructions**: built and tested fully
+offline/mocked in this environment (no `opencv-python`/`torch`/
+`transformers` installed here, confirmed by running the suite). No real
+video clip or model download was attempted by me. Dimension (a) of
+`scripts/compare_analyzers.py` (rule-based accuracy on held-out text) *is*
+a real run with real numbers. Dimension (b) (the real clip) is pending
+your run — exact commands at the bottom of this entry.
+
+What was generated:
+- `src/dsa/video_source.py`: `VideoFrameSource` — mirrors `Simulator`'s
+  exact `frames() -> Iterator[Frame]` shape (now formalized as a
+  `FrameSource` Protocol in `pipeline.py`, with `Simulator`/
+  `VideoFrameSource` both satisfying it with no adapter). Samples a video
+  at a configurable fps via OpenCV (imported lazily, only inside
+  `frames()`'s default capture path — an injectable `capture_factory`,
+  exactly like `Simulator`'s injectable `sleep`, means every default test
+  needs no real `cv2` installed at all), synthesizes placeholder
+  telemetry per frame, and buffers exactly one frame's raw image at a
+  time (`get_image(frame_id)`, raising `VideoSourceError` for any other
+  id).
+- `src/dsa/analyzer/vlm_analyzer.py`: `VLMAnalyzer` — captions a frame's
+  image (BLIP, lazy-imported, disk-cached) and delegates to a real
+  `RuleBasedAnalyzer` for extraction. `clean_caption()` strips BLIP-base's
+  known junk-token artifact. `config/vlm.yaml` holds model/prompt/
+  caching settings.
+- `src/dsa/pipeline.py`: generalized to accept either `scenario_path`
+  (constructs a `Simulator` as before) or a pre-built `frame_source` —
+  `VideoFrameSource` satisfies the same `FrameSource` Protocol, so
+  nothing else in `Pipeline` changed.
+- `src/dsa/cli.py`: `dsa run` now takes `scenario` OR `--video` (never
+  both, never neither) plus `--start-timestamp`/`--location`/`--fps`/
+  `--max-frames`/`--downscale`; `--video` always builds a
+  `VideoFrameSource` + `VLMAnalyzer` and passes the *same* `video_source`
+  object to both, which is what makes `get_image()`'s one-frame-buffer
+  assumption hold.
+- `scripts/compare_analyzers.py`: the two-dimension harness described in
+  `ARCHITECTURE.md`'s new Analyzer bullet, writing `docs/EXPERIMENTS.md`.
+- `config/vlm.yaml`, `data/videos/.gitkeep` (the directory `.gitignore`
+  referenced since Part 0 but that had never actually been created),
+  `pyproject.toml`'s new `slow` marker.
+- Tests: `tests/test_video_source.py`, `tests/test_vlm_analyzer.py`
+  (mocked captioner + 1 real-model test gated by `pytest.importorskip`),
+  `tests/test_vlm_pipeline.py` (the fake-capture + mocked-captioner +
+  real `Pipeline` + real `dsa ask` integration test you asked for),
+  `tests/test_compare_analyzers.py` (the harness's own scoring/matching
+  logic, including a full fake-clip run through `run_real_clip_dimension`
+  — written specifically so a scoring bug gets caught here, not on your
+  real clip).
+
+**Two real bugs the tests actually caught (not anticipated in the plan):**
+1. **`VLMAnalyzer.analyze()`'s caption never reached storage.** The first
+   version built a captioned *copy* of the frame (`frame.model_copy(...)`)
+   to hand to `RuleBasedAnalyzer`, and returned only the detections —
+   but `Pipeline` persists the *original* `Frame` object it already
+   holds, which never saw the caption. `test_video_frames_and_detections_persisted_correctly`
+   (checking `frame.description` after a full `Pipeline` run, not just
+   `analyze()`'s return value) caught this immediately; a pure unit test
+   on `analyze()`'s return value alone would have missed it, since the
+   *detections* were already correct from the copy. Fixed by mutating
+   `frame.description` in place on the same object `Pipeline` holds.
+2. **`clean_caption()` normalized an existing article but never added
+   one.** `"arafed man standing..."` → stripped to `"man standing..."`
+   instead of `"a man standing..."`, because the regex only replaced an
+   *existing* leading "a"/"an", never inserted one when the remainder had
+   none at all. Caught by the junk-prefix cleaning test itself (the first
+   thing I ran it against). Fixed to insert "a" when the remainder has no
+   leading article.
+3. **A float-precision edge case in the harness's frame-matching.**
+   `_nearest_frame`'s exact-boundary tolerance check (`best_diff <=
+   tolerance_seconds`) failed for a label `t` that should have matched
+   exactly at the tolerance edge, because `abs(3.0 - 2.4)` isn't exactly
+   `0.6` in binary float. Caught by `test_nearest_frame_within_tolerance`
+   using boundary values on purpose. Fixed with a tiny epsilon — this
+   also protects your real run, since a real label's `t` matched against
+   `frame_id / fps` goes through the exact same arithmetic.
+
+Real pytest output (`.venv`, full suite, no VLM deps installed):
+```
+278 passed, 3 skipped in 12.41s
+```
+The 3 skips: `test_real_cv2_writes_and_reads_a_tiny_synthetic_clip` and
+`test_real_blip_model_captions_a_real_image` (both genuinely skipped —
+`opencv-python`/`torch` aren't installed here, confirmed directly, not a
+faked skip), plus the pre-existing Part 7 PATH-related `dsa` console-
+script skip (unrelated, not new). 38 of the 278 passing tests are new
+this part (`test_video_source.py` 11, `test_vlm_analyzer.py` 13,
+`test_vlm_pipeline.py` 4, `test_compare_analyzers.py` 8, plus 2 new CLI
+error-path tests), none of which require any VLM dependency.
+
+Real `scripts/compare_analyzers.py` output (text dimension only, no
+`--video` given):
+```
+--- (a) TEXT DIMENSION: rule-based analyzer on heldout_descriptions.json ---
+n=18 TP=18 FP=0 FN=0 precision=1.000 recall=1.000
+(dev held-out -- seen by the assistant during development, not a blind result)
+
+Wrote docs\EXPERIMENTS.md
+```
+`docs/EXPERIMENTS.md` now contains these real numbers, a "pending" real-
+clip section with the exact commands below, the CLIP-vs-BLIP discussion,
+and the three risks — no BLIP/CLIP number appears anywhere in it, since
+none was measured in this environment.
+
+**Exact commands for your machine, once `data/videos/clip1.mp4` and
+`tests/data/vlm_labels.json` exist:**
+```
+pip install -r requirements-vlm.txt
+python scripts/compare_analyzers.py --video data/videos/clip1.mp4 \
+    --labels tests/data/vlm_labels.json --fps 1.0 --max-frames 60 \
+    --downscale 0.5
+```
+Add `--clip` to also run CLIP zero-shot classification side by side
+(downloads `openai/clip-vit-base-patch32` in addition to BLIP). Paste the
+real stdout output (and/or the regenerated `docs/EXPERIMENTS.md`) back
+and I'll fold the real numbers in — none will be added without it.
+
+For the live pipeline path on your clip (not required for the experiment
+harness, but exercises the same analyzer against the full system):
+```
+dsa run --video data/videos/clip1.mp4 --analyzer vlm --db out/video_run.db \
+    --fps 1.0 --max-frames 60 --downscale 0.5 --location "Front Yard"
+dsa summary --db out/video_run.db
+dsa ask --db out/video_run.db --offline "what did you see?"
+```
+
+Review / customize:
+- `claude-haiku-5-5`... no wait, that's Part 8's agent model — for *this*
+  part: `config/vlm.yaml`'s `model_name: Salesforce/blip-image-captioning-base`
+  and the `--clip` model `openai/clip-vit-base-patch32` are both well-
+  known public models, but neither has been downloaded or run here —
+  confirm they're acceptable for your use case/hardware before relying on
+  real numbers from them.
+- The synthetic placeholder telemetry (`VideoFrameSource`'s single fixed
+  `location` for every sampled frame) means zone-based alert rules
+  (restricted-zone, night-window) aren't meaningfully exercised by a real
+  clip unless you also build a real per-segment zone mapping -- out of
+  scope here, flagged in `ARCHITECTURE.md`, not silently glossed over.
+- `_JUNK_PREFIXES` in `vlm_analyzer.py` is a short, hand-picked list
+  ("arafed"/"araffe"/"arafe"/"arafied") based on this being a widely-
+  reported BLIP-base artifact — it has not been verified against this
+  project's own real captions yet, since none have been generated. You
+  may find additional junk tokens once you run it for real; the list is
+  easy to extend.
+- `scripts/compare_analyzers.py`'s CLIP integration (`_classify_with_clip`)
+  is written but, like BLIP, has never actually been run — it's exercised
+  structurally in `tests/test_compare_analyzers.py` only via
+  `run_clip=False` (CLIP's own code path isn't covered by a mocked test,
+  since lazily importing `transformers.CLIPModel` inside a test would
+  require the same deps as a real run). Treat it as unverified until you
+  run `--clip` yourself.
+
+Assignment requirements/metrics satisfied (per `docs/ASSIGNMENT.md`):
+- Core Requirement 3 (Development/Prototype) — "Use AI to generate at
+  least one core component... optionally use a vision-language model
+  (VLM)... for object detection on video frames" — this part is exactly
+  that optional VLM component, on real video via OpenCV, as specified.
+- Core Requirement 5 (QA & Testing) — mocked-captioner tests proving the
+  caption → rule-extraction wiring (and catching two real bugs in it), a
+  genuine fake-capture-through-real-Pipeline-to-real-`dsa ask` integration
+  test, and the harness's own scoring logic tested against a fake clip
+  before being handed to you for a real one.
+- Contributes to "Experimentation & Innovation" (the BLIP-vs-CLIP
+  comparison framing, the "VLM = captioner, rules = structured
+  extraction" design that reuses the existing vocabulary extraction
+  rather than building a second parser) and "Reasoning & Scalability"
+  (the one-frame image-buffering design, the disk cache keyed on every
+  generation setting, and the explicit telemetry/zone limitation argued
+  rather than assumed away).

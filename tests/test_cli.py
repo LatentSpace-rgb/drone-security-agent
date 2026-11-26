@@ -89,6 +89,26 @@ def test_run_missing_scenario_file_gives_clear_error(tmp_path: Path, capsys: pyt
     assert "scenario file not found" in capsys.readouterr().out
 
 
+def test_run_neither_scenario_nor_video_gives_clear_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    rc = cli.main(["run", "--db", str(tmp_path / "run.db")])
+    assert rc == 1
+    assert "give either a scenario file or --video" in capsys.readouterr().out
+
+
+def test_run_both_scenario_and_video_gives_clear_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    rc = cli.main(
+        ["run", str(NIGHT_PATROL), "--video", str(tmp_path / "clip.mp4"), "--db", str(tmp_path / "run.db")]
+    )
+    assert rc == 1
+    assert "not both" in capsys.readouterr().out
+
+
+def test_run_missing_video_file_gives_clear_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    rc = cli.main(["run", "--video", str(tmp_path / "does_not_exist.mp4"), "--db", str(tmp_path / "run.db")])
+    assert rc == 1
+    assert "video file not found" in capsys.readouterr().out
+
+
 def test_query_missing_db_gives_clear_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     rc = cli.main(["query", "--db", str(tmp_path / "nope.db"), "--label", "person"])
     assert rc == 1

@@ -4,9 +4,10 @@
 
 ```mermaid
 flowchart LR
-    SIM["Simulator<br/>telemetry + frame text<br/>replay-speed control"]
+    SIM["Simulator<br/>scenario JSON<br/>telemetry + frame text"]
+    VID["VideoFrameSource (Part 9, optional)<br/>real video via OpenCV<br/>synthetic telemetry, empty text"]
     AN["Analyzer (default)<br/>rule/text-based"]
-    VLM["Analyzer (optional)<br/>VLM / BLIP, later part"]
+    VLM["VLMAnalyzer (Part 9, optional)<br/>BLIP caption -> same rule extraction"]
     CM["Context Memory<br/>entity tracking<br/>in-RAM + snapshot"]
     AE["Alert Engine"]
     EL[("Event Log")]
@@ -17,13 +18,14 @@ flowchart LR
     ASK["dsa ask / dsa summarize"]
     CHAT["dsa chat<br/>(multi-turn)"]
 
-    SIM -- "frame text" --> AN
-    SIM -. "frame (optional)" .-> VLM
-    VLM -. "detections" .-> CM
+    SIM -- "Frame (text already set)" --> AN
+    VID -. "Frame (empty text) + image" .-> VLM
+    VLM -. "detections, via AN internally" .-> CM
     AN -- "detections" --> CM
     AN -- "detections" --> EL
     CM -- "entity events" --> EL
     SIM -- "telemetry" --> AE
+    VID -. "telemetry (synthetic)" .-> AE
     CM --> AE
     AE --> AL
     AE --> NOTIFY
@@ -37,9 +39,13 @@ flowchart LR
     AGENT --> CHAT
 ```
 
-The VLM branch (dashed) is an optional, later-part adapter behind the same
-Analyzer interface as the default text/rule-based path — it is additive,
-not required for the core pipeline or its tests.
+The `VID`/`VLM` branch (dashed, Part 9) is an optional adapter behind the
+same `Pipeline`/`Analyzer` interfaces as the default scenario-JSON/rule-
+based path — additive, not required for the core pipeline or its tests,
+and not on the default (no-VLM-deps-installed) test path at all. `VLM`
+isn't a second parser: it captions the image, then calls the exact same
+`RuleBasedAnalyzer` (`AN`) internally for the actual extraction, which is
+why it feeds `CM`/`EL`/`FI`/`AE`/`AGENT` identically to the default path.
 
 ## Components
 
@@ -61,10 +67,106 @@ not required for the core pipeline or its tests.
   labeled `loitering` exactly like the midnight one; whether either one
   alerts is a policy decision made downstream, in a later part.
 
-- **Analyzer (optional, later part).** A BLIP-based VLM analyzer consuming
-  real video frames, implementing the same Analyzer interface so it can be
-  swapped in without changing anything downstream. Requires
-  `requirements-vlm.txt` extras; not on the default/tested path.
+- **Analyzer (optional, Part 9): `VLMAnalyzer` + `VideoFrameSource`.**
+  `requirements-vlm.txt` (`opencv-python`/`transformers`/`torch`) is
+  imported lazily, inside the specific methods that need it, never at
+  module import time — the default install and all default tests work
+  with none of it installed, confirmed by actually running the suite in
+  an environment with none of the three installed.
+
+  **Why `VLMAnalyzer` needs more than a `Frame`.** `Analyzer.analyze(frame)`
+  assumes `frame.description` is already text — true for scenario-JSON
+  frames, false for a real video frame (pixels, not text) until
+  something captions it. Since `Frame`/`Detection` must stay unchanged
+  (everything downstream has to work identically regardless of frame
+  source), the raw image travels outside the `Frame` model entirely:
+  `VideoFrameSource` (`src/dsa/video_source.py`, mirroring `Simulator`'s
+  exact `frames() -> Iterator[Frame]` shape so `Pipeline` needs no
+  adapter — see `FrameSource` Protocol in `pipeline.py`) samples a video
+  at a configurable fps and, per sampled frame, both yields a `Frame`
+  (synthetic telemetry, empty `description`) and buffers that frame's
+  raw image, retrievable via `get_image(frame_id)`. `VLMAnalyzer.analyze(frame)`
+  fetches the image for `frame.frame_id`, captions it, **mutates
+  `frame.description` in place** (a real bug this part's own integration
+  test caught: an earlier version built a captioned *copy* via
+  `model_copy`, which never reached `FrameIndex` since `Pipeline`
+  persists the exact `Frame` instance it already holds, not a copy —
+  fixed by mutating the same object `Pipeline` is about to persist), and
+  delegates to a real `RuleBasedAnalyzer` instance for the actual label/
+  color/activity/zone extraction. "VLM = captioner, rules = structured
+  extraction" is literally one `self._rule_analyzer.analyze(frame)` call,
+  not a second parser.
+
+  **`get_image()`'s buffering assumption is enforced, not just
+  documented.** Only the most-recently-yielded frame's image is ever
+  buffered; requesting any other `frame_id` raises `VideoSourceError`
+  with a clear message, including for a `frame_id` never yielded at all.
+  This holds exactly because `Pipeline`'s loop (and every other caller)
+  consumes `VideoFrameSource.frames()` one at a time, fully processing
+  frame N — including the Analyzer, which calls `get_image(N)` — before
+  asking for frame N+1. Buffering the whole video would defeat the point
+  of streaming a real clip; buffering more than one frame "just in case"
+  would hide a caller bug instead of surfacing it. Tested directly:
+  fetching the current frame's image works, fetching a frame after it's
+  been superseded raises loudly (`tests/test_video_source.py`).
+
+  **Honest limitation, not glossed over: real video has no GPS/battery/
+  zone telemetry.** Every sampled frame gets the same synthetic
+  placeholder `Telemetry` (configurable location/lat/lon/altitude/
+  battery). Zone-based alert rules (restricted-zone trespass, the night-
+  window checks that read `frame.telemetry.location`) are therefore not
+  meaningfully testable against real video without also supplying a real
+  per-segment zone mapping — out of scope for this part.
+
+  **CLI**: `dsa run --video PATH --analyzer vlm [--start-timestamp
+  HH:MM:SS] [--location NAME] [--fps N] [--max-frames N] [--downscale
+  0-1]` builds a `VideoFrameSource` + `VLMAnalyzer` and passes the SAME
+  `video_source` object to `Pipeline` as `frame_source=` and to
+  `VLMAnalyzer` as its image source — so Pipeline's single-frame-at-a-
+  time loop is exactly what keeps `get_image()`'s one-frame buffer
+  correct. `scenario` is now optional on `dsa run` (give it, or `--video`,
+  never both); everything downstream (`--db`, `dsa query`/`alerts`/
+  `summary`/`ask`/`chat`/`summarize`) is unchanged, proven by an
+  integration test that runs a fully faked `VideoFrameSource` + mocked
+  `VLMAnalyzer` through the real `Pipeline` into `FrameIndex`/
+  `AlertEngine`, then a real `dsa ask` against the result
+  (`tests/test_vlm_pipeline.py`).
+
+  **Caption cache**: one JSON file (default
+  `data/videos/.caption_cache/captions_cache.json` — already covered by
+  the existing `.gitignore`'s `data/videos/*` pattern), keyed by
+  `sha256(image bytes + model_name + max_new_tokens + prompt)` — changing
+  any generation setting invalidates the cache for every image, not just
+  a new image invalidating itself. A cache hit skips the model entirely.
+
+  **BLIP-base's known junk-token artifact** (a caption starting
+  `"arafed ..."`) is handled two ways: `VLMAnalyzer`'s default *conditional*
+  caption prompt (`config/vlm.yaml`'s `prompt: "a photo of"`) measurably
+  reduces how often this appears versus unconditional captioning, and
+  `clean_caption()` strips a known list of junk prefixes regardless of
+  prompting, re-adding a leading article if the remainder needs one
+  (`"arafed man standing"` → `"a man standing"`). Both the raw and cleaned
+  caption are retained (`caption_raw_and_cleaned()`) so a caption/vocab
+  mismatch is diagnosable from `scripts/compare_analyzers.py`'s failure
+  examples, not just a wrong number.
+
+  **Experiment harness**: `scripts/compare_analyzers.py` compares (a) the
+  rule-based analyzer's own accuracy on `tests/data/heldout_descriptions.json`
+  — text only, BLIP/CLIP not applicable, and explicitly labeled "dev
+  held-out, seen by the assistant during Part 3 development" rather than
+  implied to be a blind result — against (b) BLIP (and, with `--clip`,
+  `openai/clip-vit-base-patch32` zero-shot classification over candidate
+  labels) on a real clip plus your own hand-labeled
+  `tests/data/vlm_labels.json`. Per-field accuracy is computed **only
+  over fields actually present** in each label entry (a `null`/omitted
+  color is never scored right or wrong); `label: null` is a true-negative
+  check; latency is measured only over real (non-cached) model calls.
+  Writes `docs/EXPERIMENTS.md` from whatever it actually measured that
+  run — a missing `--video`/`--labels` leaves that section's "pending"
+  placeholder in place rather than fabricating a number. See
+  `docs/EXPERIMENTS.md` for the CLIP-vs-BLIP discussion and the three
+  named risks (model download size, CPU latency, caption-to-vocab
+  mismatch) and how each is measured.
 
 - **Context Memory.** Tracks entities across frames (object identity,
   attributes, first/last seen, occurrence count, open visit spans) so

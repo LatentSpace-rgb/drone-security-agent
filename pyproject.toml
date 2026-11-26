@@ -16,3 +16,6 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "slow: attempts a real model load/download (BLIP); skipped unless requirements-vlm.txt deps are installed, per Part 9.",
+]

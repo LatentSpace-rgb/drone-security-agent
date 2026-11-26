@@ -21,12 +21,20 @@ from dsa.agent import Agent, AgentConfigError
 from dsa.alerts.engine import AlertConfigError
 from dsa.analyzer.base import Analyzer
 from dsa.analyzer.rule_analyzer import RuleBasedAnalyzer
+from dsa.analyzer.vlm_analyzer import VLMAnalyzerError
 from dsa.index.frame_index import FrameIndex, FrameIndexError
 from dsa.memory.context import EntityTracker, MemoryConfigError
 from dsa.pipeline import Pipeline, PipelineError
 from dsa.simulator import ScenarioError
+from dsa.video_source import VideoSourceError
 
 _ANALYZERS: dict[str, Callable[[], Analyzer]] = {"rule": RuleBasedAnalyzer}
+# "vlm" isn't in _ANALYZERS (it needs a frame_source, not a zero-arg
+# constructor) -- listed here only so --analyzer's argparse choices
+# include it for self-documenting `dsa run --video ... --analyzer vlm`
+# invocations; see _cmd_run, which always uses VLMAnalyzer when --video
+# is given, regardless of --analyzer's value.
+_ANALYZER_CHOICES = sorted({*_ANALYZERS, "vlm"})
 _SEVERITY_COLOR = {"critical": "red", "warning": "yellow", "info": "blue"}
 
 # A fixed, generous width avoids column truncation when stdout isn't a
@@ -39,15 +47,27 @@ class CliError(Exception):
     """Raised for a user-facing CLI error (bad path/argument); caught in `main()`."""
 
 
-_KNOWN_ERRORS = (CliError, PipelineError, ScenarioError, FrameIndexError, AlertConfigError, MemoryConfigError, AgentConfigError)
+_KNOWN_ERRORS = (
+    CliError,
+    PipelineError,
+    ScenarioError,
+    FrameIndexError,
+    AlertConfigError,
+    MemoryConfigError,
+    AgentConfigError,
+    VideoSourceError,
+    VLMAnalyzerError,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="dsa", description="Drone security agent CLI.")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    run_p = sub.add_parser("run", help="Run a scenario through the full pipeline.")
-    run_p.add_argument("scenario", type=Path, help="Path to a scenario JSON file.")
+    run_p = sub.add_parser("run", help="Run a scenario or a real video clip through the full pipeline.")
+    run_p.add_argument(
+        "scenario", type=Path, nargs="?", default=None, help="Path to a scenario JSON file (omit if --video is given)."
+    )
     run_p.add_argument(
         "--db", type=Path, required=True, help="SQLite database to write (must not already exist, unless --overwrite)."
     )
@@ -58,17 +78,42 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Simulated seconds per real second (e.g. --speed 600 replays a "
             "~24h scenario in about 2.5 real minutes). 0 (default) replays "
-            "as fast as possible, with no pacing delay."
+            "as fast as possible, with no pacing delay. Ignored for --video."
         ),
     )
     run_p.add_argument(
-        "--analyzer", choices=sorted(_ANALYZERS), default="rule", help="Analyzer to use (default: rule)."
+        "--analyzer", choices=_ANALYZER_CHOICES, default="rule", help="Analyzer to use (default: rule)."
     )
     run_p.add_argument("--log", type=Path, default=None, help="Event log path (default: logs/events.log).")
     run_p.add_argument(
         "--overwrite",
         action="store_true",
         help="Delete an existing --db file (and any -wal/-shm sidecars) before running. Default: refuse.",
+    )
+    run_p.add_argument(
+        "--video", type=Path, default=None, help="Path to a real video clip -- uses the VLM (BLIP) analyzer via VideoFrameSource instead of a scenario JSON (Part 9)."
+    )
+    run_p.add_argument(
+        "--start-timestamp",
+        dest="start_timestamp",
+        default="00:00:00",
+        metavar="HH:MM:SS",
+        help="--video only: simulated start time for the first sampled video frame.",
+    )
+    run_p.add_argument(
+        "--location",
+        default="Video Frame",
+        help="--video only: placeholder zone/location for every frame sampled from the clip (real video has no telemetry).",
+    )
+    run_p.add_argument("--fps", type=float, default=1.0, help="--video only: frames per second to sample from the clip.")
+    run_p.add_argument(
+        "--max-frames", dest="max_frames", type=int, default=None, help="--video only: cap the number of sampled frames."
+    )
+    run_p.add_argument(
+        "--downscale",
+        type=float,
+        default=None,
+        help="--video only: resize factor in (0, 1] applied to each sampled frame before captioning.",
     )
 
     query_p = sub.add_parser("query", help="Query indexed frames by object attributes, time, or text.")
@@ -117,11 +162,17 @@ def _require_db(db_path: Path) -> None:
 
 
 def _cmd_run(args: argparse.Namespace) -> None:
-    scenario_path: Path = args.scenario
     db_path: Path = args.db
 
-    if not scenario_path.exists():
-        raise CliError(f"scenario file not found: {scenario_path}")
+    if args.video is not None and args.scenario is not None:
+        raise CliError("give either a scenario file or --video, not both")
+    if args.video is None and args.scenario is None:
+        raise CliError("give either a scenario file or --video")
+
+    if args.video is not None and not args.video.exists():
+        raise CliError(f"video file not found: {args.video}")
+    if args.scenario is not None and not args.scenario.exists():
+        raise CliError(f"scenario file not found: {args.scenario}")
 
     if db_path.exists():
         if not args.overwrite:
@@ -138,14 +189,33 @@ def _cmd_run(args: argparse.Namespace) -> None:
 
     db_path.parent.mkdir(parents=True, exist_ok=True)
 
-    analyzer_cls = _ANALYZERS[args.analyzer]
-    pipeline = Pipeline(
-        scenario_path=scenario_path,
-        db_path=db_path,
-        analyzer=analyzer_cls(),
-        speed=args.speed,
-        log_path=args.log,
-    )
+    if args.video is not None:
+        from dsa.analyzer.vlm_analyzer import VLMAnalyzer
+        from dsa.video_source import VideoFrameSource
+
+        video_source = VideoFrameSource(
+            args.video,
+            fps=args.fps,
+            max_frames=args.max_frames,
+            downscale=args.downscale,
+            start_timestamp=args.start_timestamp,
+            location=args.location,
+        )
+        pipeline = Pipeline(
+            frame_source=video_source,
+            db_path=db_path,
+            analyzer=VLMAnalyzer(video_source),
+            log_path=args.log,
+        )
+    else:
+        analyzer_cls = _ANALYZERS[args.analyzer] if args.analyzer in _ANALYZERS else _ANALYZERS["rule"]
+        pipeline = Pipeline(
+            scenario_path=args.scenario,
+            db_path=db_path,
+            analyzer=analyzer_cls(),
+            speed=args.speed,
+            log_path=args.log,
+        )
     stats = pipeline.run()
 
     console.print(
