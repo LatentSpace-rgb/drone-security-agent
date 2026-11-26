@@ -169,6 +169,98 @@ def test_preload_calls_load_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     assert calls == [1]
 
 
+# -- tiles ----------------------------------------------------------------
+
+
+def test_invalid_tiles_rejected(tmp_path: Path) -> None:
+    with pytest.raises(VLMAnalyzerError, match="tiles must be"):
+        VLMAnalyzer(_FakeFrameSource({}), cache_dir=tmp_path / "cache", tiles=(0, 2))
+
+
+def test_tiles_captions_each_tile_and_joins_descriptions(tmp_path: Path) -> None:
+    np = pytest.importorskip("numpy")
+    image = np.zeros((4, 4, 3), dtype="uint8")
+    analyzer = VLMAnalyzer(_FakeFrameSource({1: image}), cache_dir=tmp_path / "cache", tiles=(2, 2))
+    seen_shapes: list[tuple[int, ...]] = []
+
+    def fake_generate(img):  # noqa: ANN001
+        seen_shapes.append(img.shape)
+        return f"tile {len(seen_shapes)}"
+
+    analyzer._generate_raw_caption = fake_generate  # type: ignore[method-assign]
+    raw, cleaned = analyzer.caption_raw_and_cleaned(image)
+
+    assert len(seen_shapes) == 4  # 2x2 -> 4 tiles, each captioned
+    assert all(shape[:2] == (2, 2) for shape in seen_shapes)
+    assert raw == "tile 1 tile 2 tile 3 tile 4"
+    assert cleaned == raw  # no junk prefixes here, cleaning is a no-op
+
+
+def test_tiles_each_tile_cached_independently(tmp_path: Path) -> None:
+    np = pytest.importorskip("numpy")
+    image = np.zeros((4, 4, 3), dtype="uint8")
+    analyzer = VLMAnalyzer(_FakeFrameSource({1: image}), cache_dir=tmp_path / "cache", tiles=(2, 1))
+    calls: list[int] = []
+
+    def fake_generate(img):  # noqa: ANN001
+        calls.append(1)
+        return f"tile {len(calls)}"
+
+    analyzer._generate_raw_caption = fake_generate  # type: ignore[method-assign]
+    analyzer.caption_raw_and_cleaned(image)
+    assert len(calls) == 2  # 2 tiles, both real calls the first time
+
+    analyzer.caption_raw_and_cleaned(image)
+    assert len(calls) == 2  # second call: both tiles were cache hits
+
+
+def test_is_fully_cached_tiles(tmp_path: Path) -> None:
+    np = pytest.importorskip("numpy")
+    image = np.zeros((4, 4, 3), dtype="uint8")
+    analyzer = VLMAnalyzer(_FakeFrameSource({1: image}), cache_dir=tmp_path / "cache", tiles=(2, 1))
+    analyzer._generate_raw_caption = lambda img: "a tile caption"  # type: ignore[method-assign]
+
+    assert analyzer.is_fully_cached(image) is False
+    analyzer.caption_raw_and_cleaned(image)
+    assert analyzer.is_fully_cached(image) is True
+
+
+def test_is_fully_cached_whole_frame(tmp_path: Path) -> None:
+    image = _FakeImage(3)
+    analyzer = VLMAnalyzer(_FakeFrameSource({1: image}), cache_dir=tmp_path / "cache")
+    analyzer._generate_raw_caption = lambda img: "a caption"  # type: ignore[method-assign]
+
+    assert analyzer.is_fully_cached(image) is False
+    analyzer.caption(image)
+    assert analyzer.is_fully_cached(image) is True
+
+
+def test_cache_key_differs_by_tiles_and_tile_index() -> None:
+    image = _FakeImage(9)
+    key_no_tiles = _cache_key(image, "model", 10, "prompt")
+    key_tiles_2x2_idx0 = _cache_key(image, "model", 10, "prompt", None, (2, 2), 0)
+    key_tiles_2x2_idx1 = _cache_key(image, "model", 10, "prompt", None, (2, 2), 1)
+    key_tiles_3x2_idx0 = _cache_key(image, "model", 10, "prompt", None, (3, 2), 0)
+    assert len({key_no_tiles, key_tiles_2x2_idx0, key_tiles_2x2_idx1, key_tiles_3x2_idx0}) == 4
+
+
+def test_analyze_with_tiles_joins_into_rule_extractable_description(tmp_path: Path) -> None:
+    """End to end: tiled captions join into one description that the
+    existing rule extraction still parses correctly -- "VLM = captioner,
+    rules = structured extraction" holds even when tiled."""
+    np = pytest.importorskip("numpy")
+    image = np.zeros((4, 4, 3), dtype="uint8")
+    analyzer = VLMAnalyzer(_FakeFrameSource({1: image}), cache_dir=tmp_path / "cache", tiles=(1, 2))
+    tile_captions = ["Front yard quiet, no activity.", "Blue Ford F150 pulls into the garage."]
+    calls = iter(tile_captions)
+    analyzer._generate_raw_caption = lambda img: next(calls)  # type: ignore[method-assign]
+
+    frame = _frame(1, timestamp="12:00:00", location="Garage")
+    detections = analyzer.analyze(frame)
+    assert frame.description == "Front yard quiet, no activity. Blue Ford F150 pulls into the garage."
+    assert any(d.label == "vehicle" and d.attributes.get("make") == "Ford" for d in detections)
+
+
 # -- caching ---------------------------------------------------------------
 
 

@@ -1751,3 +1751,365 @@ Assignment requirements/metrics satisfied: unchanged from the prior
 entry (Core Requirement 3, Core Requirement 5, "Experimentation &
 Innovation," "Reasoning & Scalability") — this addendum is a refinement
 of the same harness, not new scope.
+
+---
+
+### Addendum — persisted per-configuration results + --tiles grid captioning (2026-11-26)
+
+**(A) Report persistence.** `docs/EXPERIMENTS.md` used to be overwritten
+wholesale on every run, so running e.g. `--tiles 2x2` after a plain run
+silently erased the plain run's recorded result. Fixed: every real-clip
+run (`run_real_clip_dimension`, including each of `--ablation`'s 4
+sub-runs) now writes its own timestamped JSON under `docs/experiments/`
+via `persist_run()` — command, settings (downscale/prompt/crop/tiles/
+fps/max_frames), and the full score report (coverage, per-field
+accuracy, difficulty buckets, failure examples). `docs/EXPERIMENTS.md`
+is then *regenerated* by `write_experiments_md()` from
+`load_latest_per_config()` — the most recently persisted file **per
+configuration** (keyed by downscale + prompt-label + geometry via
+`_config_key()`/`_geometry_label()`), so two different configurations'
+results now coexist as separate rows in one comparison table instead of
+one clobbering the other. Verified directly in
+`tests/test_compare_analyzers.py::test_write_experiments_md_keeps_results_from_different_configs`
+and the two `load_latest_per_config` persistence tests.
+
+Also per your instruction: model load time and the first warm-up
+inference are measured (`VLMAnalyzer.preload()` + one warm-up
+`.caption()`/CLIP call before the timed loop, as before) but now live
+under a `_debug_only` key, printed to stdout for your own diagnostics
+only — **never persisted, never written into `docs/EXPERIMENTS.md`**,
+since both are dominated by first-download/disk-cache effects (a
+first-ever run downloads a multi-GB model; every run after loads from
+local disk cache) and aren't comparable numbers across environments or
+runs. Only the steady-state "warm" per-frame average
+(`blip_warm_latency_avg`/`clip_warm_latency_avg`, over non-cached calls
+after warm-up) is ever reported. Every real-clip section of
+`docs/EXPERIMENTS.md` now also states plainly: "n is small here — every
+number below comes from a single clip and is exploratory, not a
+statistically meaningful sample."
+
+**(B) `--tiles RxC` grid captioning.** Added to both the harness and
+`VLMAnalyzer` itself: the (optionally cropped) frame is split into an
+`R x C` grid (`_split_tiles()`), each tile is captioned **separately**
+and **independently disk-cached** (cache key now includes the tile grid
+and tile index, via `_cache_key()`'s new `tiles`/`tile_index`
+parameters), and the tile captions are joined with a space into one
+combined description that the *same, unmodified* rule extraction runs
+against — "VLM = captioner, rules = structured extraction" holds exactly
+as before, tiling only changes what text is produced, not how detections
+are derived from it. A new `VLMAnalyzer.is_fully_cached(image)` lets the
+harness know whether a frame's full set of tiles are already cached
+(for excluding it from "warm" latency) without duplicating the cache-key
+logic itself. Per-frame BLIP latency is reported as measured — with
+every tile a cache miss it's naturally `R*C` times a single-tile call,
+and the report states this rather than normalizing it away. For `--clip`
+with `--tiles`, each tile is classified independently and, **per
+candidate** (person/vehicle/empty — not special-cased to just
+"vehicle"), the harness takes the max score observed across tiles, so a
+single occupied tile in an otherwise-empty frame isn't diluted by
+averaging. `docs/EXPERIMENTS.md`'s configuration table now has one row
+per recorded configuration — full frame, a fixed crop, `tiles 2x2`,
+`tiles 3x2`, each with BLIP and (if `--clip` was used on that run) CLIP
+columns side by side — populated as you run each one, same persistence
+mechanism as (A).
+
+Tests added: `tests/test_vlm_analyzer.py` — tiles validation, per-tile
+caching/joining, `is_fully_cached` for both the tiled and whole-frame
+cases, cache-key uniqueness across tile index, and an end-to-end
+analyze()-with-tiles test proving the joined caption still rule-extracts
+correctly. `tests/test_compare_analyzers.py` — config-key/geometry-label
+distinctness, persist/load-latest-per-config (including that a later
+run of the *same* config overwrites only that config's row), tiles
+threaded through `run_real_clip_dimension`, and the CLIP max-across-
+tiles aggregation (including a case where the winning candidate's best
+score came from a *different* tile than any other candidate's).
+
+Real pytest output (`-m "not slow"`):
+```
+318 passed, 1 skipped, 1 deselected
+```
+(up from 296 before this addendum — all new tests, nothing regressed).
+Confirmed the harness's own test suite writes nothing into the real
+`docs/experiments/` directory (every persistence test redirects
+`ca.EXPERIMENTS_DIR`/`ca.EXPERIMENTS_PATH` to a pytest `tmp_path` via
+monkeypatch) — checked directly after the run: the directory still
+doesn't exist in the repo.
+
+Real `scripts/compare_analyzers.py` output (text dimension only -- I did
+not run `--video`/`--tiles`/`--ablation` myself, per your standing
+instruction):
+```
+--- (a) TEXT DIMENSION: rule-based analyzer on heldout_descriptions.json ---
+n=18 TP=18 FP=0 FN=0 precision=1.000 recall=1.000
+(dev held-out -- seen by the assistant during development, not a blind result)
+Wrote docs\EXPERIMENTS.md
+```
+
+**Commands for you to run** (building the 4-configuration table, each
+with BLIP+CLIP; order doesn't matter, each persists independently):
+```
+python scripts/compare_analyzers.py --video data/videos/clip1.mp4 --labels tests/data/vlm_labels.json --clip
+python scripts/compare_analyzers.py --video data/videos/clip1.mp4 --labels tests/data/vlm_labels.json --crop 0.25,0.25,0.75,0.75 --clip
+python scripts/compare_analyzers.py --video data/videos/clip1.mp4 --labels tests/data/vlm_labels.json --tiles 2x2 --clip
+python scripts/compare_analyzers.py --video data/videos/clip1.mp4 --labels tests/data/vlm_labels.json --tiles 3x2 --clip
+```
+The downscale x prompt ablation (unchanged, still one command, now also
+persisted so it won't erase/be erased by the above):
+```
+python scripts/compare_analyzers.py --video data/videos/clip1.mp4 --labels tests/data/vlm_labels.json --ablation
+```
+Paste back the printed output or the regenerated `docs/EXPERIMENTS.md` /
+`docs/experiments/*.json` files and I'll review the real numbers — none
+are invented here.
+
+Review / customize:
+- The crop/tiles example values above (`0.25,0.25,0.75,0.75`, `2x2`,
+  `3x2`) are placeholders — adjust the crop rectangle to wherever your
+  clip's vehicle actually appears for a meaningful comparison, not an
+  arbitrary center-crop.
+- `_geometry_label()` treats `tiles` as taking precedence over `crop` in
+  the configuration *label* when both are set (crop is still applied
+  first, then tiling, at runtime) — if you want crop+tiles combinations
+  distinguished from tiles-alone in the table, say so and I'll extend
+  the label format; not done speculatively.
+- Per-frame BLIP latency with tiling is reported as measured (genuinely
+  `R*C` times higher, not normalized) — worth keeping in mind when
+  picking a grid size for anything beyond this offline comparison.
+
+---
+
+### Addendum — false-positive metric, post-hoc CLIP aggregation, Findings/Limitations (2026-11-26)
+
+You'd already run the 4 real-clip commands yourself by this point --
+`docs/experiments/` contains 4 real persisted records (full frame, the
+crop `0.35,0.5,0.65,0.95`, tiles 2x2, tiles 3x2, all with `--clip`,
+`--max-frames 45 --downscale 1.0`). This addendum's `write_experiments_md()`
+run picked those up and rendered them into the configuration table,
+Findings, and failure-example sections below -- I verified the real
+output by reading the regenerated file, not by assuming the code path
+worked.
+
+1. **False-positive metric.** `run_real_clip_dimension()` now computes
+   `ground_truth_labels` (every label actually present in `vlm_labels.json`,
+   standard + difficulty entries) once, then checks *every* sampled
+   frame -- not just label-matched ones -- for a BLIP+rules detection or
+   a CLIP prediction outside that set. Reported as `report["false_positive"]
+   ["blip"|"clip"] = {"count": k, "total": N}`, shown as "k of N frames"
+   in the configuration table, independent of (and never mixed into)
+   label accuracy.
+2. **CLIP tiles: primary + post-hoc.** Refactored `_classify_with_clip`
+   into `_clip_tile_scores()` (shared per-tile scores) +
+   `_aggregate_max_per_candidate()` (the existing primary aggregation,
+   unchanged) + new `_aggregate_any_tile_argmax()` (the post-hoc
+   alternative: each tile's own argmax, in order, first non-empty one
+   wins). Both reuse the *same* per-tile model outputs, so comparing
+   them costs no extra inference. The post-hoc row only appears when
+   `--tiles` is set (without tiling there's only one "tile," so the two
+   aggregations are identical and a second row would be redundant), and
+   is labeled explicitly as designed after inspecting this clip's
+   results, not a generalization claim -- in the markdown, the stdout
+   output, and this doc.
+3. **Ablation persistence.** Already wired up in the prior round
+   (`run_ablation()` calls `persist_run()` per combination) -- added a
+   direct end-to-end test (`test_ablation_results_appear_in_experiments_md`)
+   proving all 4 downscale x prompt rows actually render in
+   `docs/EXPERIMENTS.md`, since you flagged it explicitly. Also fixed a
+   real bug this surfaced: the ablation's "default prompt" combination
+   was passing the *resolved* prompt text to `run_real_clip_dimension`
+   instead of `None`, so `_config_key()` labeled it "custom" instead of
+   "default" -- meaning an ablation default row and a plain run's
+   default would never collapse into the same configuration. Fixed by
+   passing `prompt=None` for that combination (resolution to config's
+   default already happens inside `VLMAnalyzer`/`run_real_clip_dimension`,
+   so no behavior changed, only the label). Also added a test proving a
+   second `--ablation` run against the same cache reports latency as
+   `None`/"n/a" (fully cached), not 0 or omitted.
+4. **Findings + Limitations** sections added to `docs/EXPERIMENTS.md`.
+   `_format_findings()` is generated purely from the already-recorded
+   configuration table (one summary line per config, no new numbers).
+   The Limitations list is static, stating exactly what you told me
+   directly from reviewing this clip's real results: activity can't be
+   inferred from a still frame, BLIP's captions tend to omit color,
+   failures cluster at the last few (distant/dark) labelled frames, n=9
+   standard-scored labels from a single clip, and the crop rectangle is
+   hand-picked for this clip -- none of this is something the harness
+   measured or inferred itself; it's recorded as your stated finding.
+
+Tests added (`tests/test_compare_analyzers.py`): false-positive counting
+for BLIP and for CLIP; the post-hoc aggregation's actual divergence from
+the primary one on a constructed case (a confident "empty" tile losing
+to a weaker real-object vote in a different tile) and its "all tiles
+empty" edge case; post-hoc reported only when `tiles` is set; Findings/
+Limitations content; ablation-into-EXPERIMENTS.md end to end; ablation
+latency reported as "n/a" on a fully-cached rerun.
+
+Real pytest output (`-m "not slow"`):
+```
+327 passed, 1 skipped, 1 deselected
+```
+(up from 318 -- all new, nothing regressed).
+
+**Important: your 4 already-run commands predate this addendum**, so
+their persisted JSON files don't have `false_positive`/
+`clip_posthoc_any_tile_argmax` at all -- the table correctly shows "n/a"
+for those columns on those 4 rows rather than fabricating a number.
+**Re-run the same 4 commands to populate them** (BLIP will be instant --
+same inputs hit your existing caption cache; CLIP has no cache, so it
+recomputes for real, but it's one clip at ~45 frames):
+```
+python scripts/compare_analyzers.py --video data/videos/clip1.mp4 --labels tests/data/vlm_labels.json --clip --fps 1.0 --max-frames 45 --downscale 1.0
+python scripts/compare_analyzers.py --video data/videos/clip1.mp4 --labels tests/data/vlm_labels.json --clip --fps 1.0 --max-frames 45 --downscale 1.0 --crop 0.35,0.5,0.65,0.95
+python scripts/compare_analyzers.py --video data/videos/clip1.mp4 --labels tests/data/vlm_labels.json --clip --fps 1.0 --max-frames 45 --downscale 1.0 --tiles 2x2
+python scripts/compare_analyzers.py --video data/videos/clip1.mp4 --labels tests/data/vlm_labels.json --clip --fps 1.0 --max-frames 45 --downscale 1.0 --tiles 3x2
+```
+Each re-run supersedes its own config's old record (same config key,
+newer timestamp) -- nothing needs deleting. If you also want the
+ablation table populated for real:
+```
+python scripts/compare_analyzers.py --video data/videos/clip1.mp4 --labels tests/data/vlm_labels.json --ablation --fps 1.0 --max-frames 45
+```
+(`--ablation` sweeps its own downscale values and ignores `--downscale`
+if you pass it alongside -- left out above to avoid implying it does
+anything; see the customization note below if you'd rather this be a
+hard error instead of a silent no-op.)
+
+Review / customize:
+- `--ablation` doesn't take `--downscale` (it sweeps `{0.5, 1.0}` itself)
+  -- I left `--downscale` accepted-but-unused there since an earlier
+  round didn't wire it through; if that's confusing, say so and I'll
+  make `--downscale` with `--ablation` an explicit error instead of a
+  silent no-op.
+- CLIP classification itself still isn't disk-cached (only BLIP captions
+  are) -- re-running `--clip` always re-classifies for real. Not changed
+  here since you didn't ask for it, but easy to add if CLIP re-runs
+  become a bottleneck.
+- The real failure examples in the regenerated `docs/EXPERIMENTS.md`
+  independently confirm two of the Limitations you gave me: BLIP's raw
+  captions for this clip essentially never mention color ("a photo of a
+  car parked in a driveway," no color word), and most `label` misses are
+  concentrated at t=20 onward (palm trees / forest captions instead of
+  the car) -- consistent with "distant/dark."
+
+---
+
+### Addendum — merge-by-field persistence, --no-cache, post-hoc table row, measured trade-off sentence (2026-11-26)
+
+You'd re-run commands between my last message and this one, and in
+doing so hit the exact bug you reported: `docs/experiments/` now holds
+12 real files, including a `--clip` run of `downscale=1.0_prompt=default_full_frame`
+at 09:37:16 (real CLIP numbers) followed by an `--ablation` run at
+09:40:38 that happens to share that *exact same configuration key*
+(`--ablation`'s own downscale=1.0/default-prompt combo) and never
+invokes CLIP at all. Under the old "latest file wins, whole record"
+persistence, that ablation run would have overwritten the earlier
+file's CLIP numbers with nulls. I verified the fix against this real
+data, not just a constructed test case -- the regenerated
+`docs/EXPERIMENTS.md`'s `downscale=1.0_prompt=default_full_frame` row
+now correctly shows CLIP label acc 0.333 and CLIP FP "0 of 42 frames,"
+carried forward from the 09:37:16 run, timestamped 09:40:38 everywhere
+else (BLIP's own numbers, which that run did measure fresh).
+
+1. **Merge, not overwrite, per configuration.** New
+   `_group_records_by_config()` + `_merge_config_group()` +
+   `load_merged_per_config()`: BLIP's own analysis (standard/difficulty/
+   `false_positive.blip`/coverage) always comes from the single latest
+   run (never operationally missing, so no merge needed there -- mixing
+   two different runs' BLIP output would misleadingly blend two separate
+   executions anyway). CLIP's numbers, BLIP's own warm latency, and the
+   post-hoc CLIP aggregation *can* be operationally absent on a given
+   run without meaning "never measured" -- for exactly those fields, the
+   latest non-null value across the *whole* persisted history for that
+   configuration wins. `docs/EXPERIMENTS.md`'s per-config section now
+   states plainly when a field was "carried forward from an earlier
+   run," naming which.
+   - **Real bug found and fixed while building this**: my first
+     implementation tracked provenance by comparing timestamp *strings*
+     for equality ("is this field's source the same timestamp as the
+     latest run?"). On this machine, two `persist_run()` calls close
+     together can get an **identical** wall-clock timestamp string (the
+     system clock's resolution is coarser than back-to-back Python calls)
+     -- confirmed for real when the full test suite (not the isolated
+     file) ran two of my own test's calls into the same tick. String
+     comparison would then wrongly call a genuinely-carried-forward field
+     "not carried forward." Fixed by tracking provenance by **position**
+     in the write-ordered list instead (`_merge_carried_forward`), never
+     by comparing timestamps.
+   - **A second, related real bug**: `persist_run()`'s filename was
+     `{timestamp}__{config_key}.json` -- two calls landing in the same
+     tick for the *same* configuration (certain inside `--ablation`'s own
+     back-to-back combos, and observed for real in the test suite) would
+     produce an **identical filename**, so the second write would
+     silently clobber the first file before any merge logic ever saw it.
+     I tried `time.monotonic_ns()` as a tiebreaker first -- it *also*
+     tied on this machine's actual clock resolution for two fast calls,
+     which I only caught by running the new regression test and reading
+     its real failure. Fixed with a plain in-process counter
+     (`itertools.count()`, guaranteed strictly increasing regardless of
+     any clock), used only in the filename, not the displayed
+     `timestamp` field.
+2. **`--no-cache`.** Points `VLMAnalyzer` at a fresh `tempfile.TemporaryDirectory`
+   for that one invocation (cleaned up at the end of `main()`) instead of
+   the real cache dir, so every caption call is a genuine cache miss and
+   BLIP latency gets measured for real instead of reported as "n/a."
+3. **Post-hoc CLIP any-tile row in the table itself**, not just the
+   per-config prose: for a `--tiles` configuration that ran `--clip`, an
+   extra table row directly under the primary one, Config column
+   suffixed `-- post-hoc any-tile (**exploratory**)`, with only the CLIP
+   label-accuracy and CLIP-FP cells filled (others `--`) -- so it's
+   visible at a glance without reading every per-config section, while
+   staying visually distinct from the primary aggregation's row.
+4. **One measured-only recall/false-positive trade-off sentence** in
+   Findings (`_recall_fp_tradeoff_sentence()`), computed purely from the
+   numbers already in the table: the config with the highest label
+   accuracy vs. the config with the lowest BLIP false-positive rate, two
+   different sentences depending on whether they're the same
+   configuration or not (never forcing a trade-off narrative that isn't
+   actually there).
+
+Tests added: the exact bug scenario (a `--clip` run's data surviving a
+same-configuration `--ablation` rerun) verified directly against
+`load_merged_per_config()`; a single-run group has no carried-forward
+fields; the real filename-collision regression (two `persist_run()`
+calls with an identical frozen timestamp must still produce two files);
+`--no-cache`'s effect (a fresh empty cache dir is never a hit, even when
+another cache dir already has that exact image cached); the post-hoc
+row's presence/content in the rendered table; the trade-off sentence's
+two phrasings and its `None` case with fewer than 2 usable configs.
+
+Real pytest output (`-m "not slow"`, run 4 times in a row to confirm the
+clock-tie fix actually holds, not just once):
+```
+335 passed, 1 skipped, 1 deselected
+```
+(up from 327 -- all new, nothing regressed; stable across repeated runs,
+which the clock-tie bug was not before the fix).
+
+**Commands** (re-running populates FP/posthoc for configs that don't
+have them yet, and now safely coexists with your `--ablation` run
+without losing anything):
+```
+python scripts/compare_analyzers.py --video data/videos/clip1.mp4 --labels tests/data/vlm_labels.json --no-cache --clip --fps 1.0 --max-frames 45 --downscale 1.0
+python scripts/compare_analyzers.py --video data/videos/clip1.mp4 --labels tests/data/vlm_labels.json --no-cache --clip --fps 1.0 --max-frames 45 --downscale 1.0 --crop 0.35,0.5,0.65,0.95
+python scripts/compare_analyzers.py --video data/videos/clip1.mp4 --labels tests/data/vlm_labels.json --no-cache --clip --fps 1.0 --max-frames 45 --downscale 1.0 --tiles 2x2
+python scripts/compare_analyzers.py --video data/videos/clip1.mp4 --labels tests/data/vlm_labels.json --no-cache --clip --fps 1.0 --max-frames 45 --downscale 1.0 --tiles 3x2
+```
+`--no-cache` forces real BLIP latency measurement (bypassing your
+existing cache) on all four; CLIP was never cached anyway, so it's
+always measured fresh. Each run's result merges into (not replaces) the
+configuration's accumulated record, so running these in any order, any
+number of times, keeps every field's best (latest-non-null) value.
+
+Review / customize:
+- The config-key-sharing between your `--ablation` run and a plain
+  `downscale=1.0 --prompt`-default run is intentional (same prompt,
+  same downscale = same configuration, regardless of which CLI path
+  produced it) -- if you'd rather `--ablation`'s rows never merge with
+  a plain run's, say so and I'll give ablation-sourced records a
+  distinguishing tag in the config key instead.
+- `_merge_carried_forward` currently only tracks the specific CLIP/
+  latency/posthoc fields listed in `_PAIRED_MERGE_FIELDS` -- BLIP's
+  standard/difficulty scoring is deliberately never merged across runs
+  (always the latest run's own, complete output), so if a future run
+  somehow measures BLIP's label/color/etc. accuracy differently for the
+  same configuration, the table will show only the newest number, with
+  no "carried forward" fallback for those specific fields.

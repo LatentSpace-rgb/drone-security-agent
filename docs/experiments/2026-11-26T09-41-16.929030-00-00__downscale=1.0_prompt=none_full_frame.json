@@ -1,0 +1,86 @@
+{
+  "timestamp": "2026-11-26T09:41:16.929030+00:00",
+  "command": "python scripts/compare_analyzers.py --video data/videos/clip1.mp4 --labels tests/data/vlm_labels.json --ablation --fps 1.0 --max-frames 45",
+  "settings": {
+    "downscale": 1.0,
+    "prompt": "",
+    "crop": null,
+    "tiles": null,
+    "fps": 1.0,
+    "max_frames": 45
+  },
+  "report": {
+    "n_frames": 42,
+    "n_labels": 11,
+    "standard": {
+      "n_entries": 9,
+      "coverage": {
+        "matched": 9,
+        "total": 9,
+        "unmatched": []
+      },
+      "field_accuracy": {
+        "label": 0.1111111111111111,
+        "color": 0.0,
+        "vehicle_type": 1.0
+      },
+      "field_totals": {
+        "label": 9,
+        "color": 1,
+        "vehicle_type": 1
+      },
+      "null_checked": 0,
+      "null_correct": 0,
+      "failures": [
+        "t=2.0 (frame 2): field='label' expected='vehicle' raw_caption='a small house surrounded by trees in the middle of a forest' cleaned_caption='a small house surrounded by trees in the middle of a forest' note='Car waiting at the closed gate'",
+        "t=6.0 (frame 6): field='label' expected='vehicle' raw_caption=\"a bird ' s eye view of a house in the middle of a forest\" cleaned_caption=\"a bird ' s eye view of a house in the middle of a forest\" note='Gate is opening, car still waiting'",
+        "t=10.0 (frame 10): field='label' expected='vehicle' raw_caption='a small house in the middle of a forest' cleaned_caption='a small house in the middle of a forest' note='Car passing through the open gate'",
+        "t=12.0 (frame 12): field='label' expected='vehicle' raw_caption='a drone shot of a house in the middle of a forest' cleaned_caption='a drone shot of a house in the middle of a forest' note=''",
+        "t=20.0 (frame 20): field='color' expected='white' raw_caption='a car is parked in the middle of a forest' cleaned_caption='a car is parked in the middle of a forest' note='Driving on path between palms'",
+        "t=25.0 (frame 25): field='label' expected='vehicle' raw_caption='a bird is sitting on a palm tree' cleaned_caption='a bird is sitting on a palm tree' note=''",
+        "t=30.0 (frame 30): field='label' expected='vehicle' raw_caption='a painting of palm trees in a forest' cleaned_caption='a painting of palm trees in a forest' note=''",
+        "t=35.0 (frame 35): field='label' expected='vehicle' raw_caption='a green palm tree in the middle of a beach' cleaned_caption='a green palm tree in the middle of a beach' note=''",
+        "t=40.0 (frame 40): field='label' expected='vehicle' raw_caption='a painting of a green plant with leaves' cleaned_caption='a painting of a green plant with leaves' note=''"
+      ]
+    },
+    "difficulty": {
+      "occluded": {
+        "n_entries": 2,
+        "coverage": {
+          "matched": 2,
+          "total": 2,
+          "unmatched": []
+        },
+        "field_accuracy": {
+          "label": 0.0
+        },
+        "field_totals": {
+          "label": 2
+        },
+        "null_checked": 0,
+        "null_correct": 0,
+        "failures": [
+          "t=15.0 (frame 15): field='label' expected='vehicle' raw_caption='a road with trees and a fence' cleaned_caption='a road with trees and a fence' note='Car heavily obscured by trees'",
+          "t=16.0 (frame 16): field='label' expected='vehicle' raw_caption='a road with trees and a fence' cleaned_caption='a road with trees and a fence' note='Car still obscured by trees'"
+        ]
+      }
+    },
+    "blip_warm_latency_avg": 0.7299826547619194,
+    "blip_warm_latency_n": 42,
+    "clip_label_accuracy": null,
+    "clip_label_n": null,
+    "clip_warm_latency_avg": null,
+    "clip_warm_latency_n": null,
+    "clip_posthoc_any_tile_argmax": null,
+    "false_positive": {
+      "blip": {
+        "count": 6,
+        "total": 42
+      },
+      "clip": null
+    },
+    "prompt_used": "",
+    "crop_used": null,
+    "tiles_used": null
+  }
+}

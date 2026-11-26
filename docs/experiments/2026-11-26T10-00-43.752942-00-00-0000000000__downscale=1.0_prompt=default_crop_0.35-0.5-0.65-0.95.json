@@ -1,0 +1,105 @@
+{
+  "timestamp": "2026-11-26T10:00:43.752942+00:00",
+  "command": "python scripts/compare_analyzers.py --video data/videos/clip1.mp4 --labels tests/data/vlm_labels.json --no-cache --clip --fps 1.0 --max-frames 45 --downscale 1.0 --crop 0.35,0.5,0.65,0.95",
+  "settings": {
+    "downscale": 1.0,
+    "prompt": null,
+    "crop": [
+      0.35,
+      0.5,
+      0.65,
+      0.95
+    ],
+    "tiles": null,
+    "fps": 1.0,
+    "max_frames": 45
+  },
+  "report": {
+    "n_frames": 42,
+    "n_labels": 11,
+    "standard": {
+      "n_entries": 9,
+      "coverage": {
+        "matched": 9,
+        "total": 9,
+        "unmatched": []
+      },
+      "field_accuracy": {
+        "label": 0.4444444444444444,
+        "color": 0.0,
+        "vehicle_type": 1.0,
+        "activity": 0.0
+      },
+      "field_totals": {
+        "label": 9,
+        "color": 4,
+        "vehicle_type": 4,
+        "activity": 4
+      },
+      "null_checked": 0,
+      "null_correct": 0,
+      "failures": [
+        "t=2.0 (frame 2): field='color' expected='white' raw_caption='a photo of a car parked in front of a house' cleaned_caption='a photo of a car parked in front of a house' note='Car waiting at the closed gate'",
+        "t=2.0 (frame 2): field='activity' expected='idling' raw_caption='a photo of a car parked in front of a house' cleaned_caption='a photo of a car parked in front of a house' note='Car waiting at the closed gate'",
+        "t=6.0 (frame 6): field='color' expected='white' raw_caption='a photo of a car parked in a driveway' cleaned_caption='a photo of a car parked in a driveway' note='Gate is opening, car still waiting'",
+        "t=6.0 (frame 6): field='activity' expected='idling' raw_caption='a photo of a car parked in a driveway' cleaned_caption='a photo of a car parked in a driveway' note='Gate is opening, car still waiting'",
+        "t=10.0 (frame 10): field='color' expected='white' raw_caption='a photo of a car parked in a driveway' cleaned_caption='a photo of a car parked in a driveway' note='Car passing through the open gate'",
+        "t=10.0 (frame 10): field='activity' expected='entering' raw_caption='a photo of a car parked in a driveway' cleaned_caption='a photo of a car parked in a driveway' note='Car passing through the open gate'",
+        "t=12.0 (frame 12): field='color' expected='white' raw_caption='a photo of a car parked in a parking' cleaned_caption='a photo of a car parked in a parking' note=''",
+        "t=12.0 (frame 12): field='activity' expected='entering' raw_caption='a photo of a car parked in a parking' cleaned_caption='a photo of a car parked in a parking' note=''",
+        "t=20.0 (frame 20): field='label' expected='vehicle' raw_caption='a photo of a forest with trees and bushes' cleaned_caption='a photo of a forest with trees and bushes' note='Driving on path between palms'",
+        "t=25.0 (frame 25): field='label' expected='vehicle' raw_caption='a photo of a palm tree in the middle of a street' cleaned_caption='a photo of a palm tree in the middle of a street' note=''",
+        "t=30.0 (frame 30): field='label' expected='vehicle' raw_caption='a photo of palm trees in the middle of a road' cleaned_caption='a photo of palm trees in the middle of a road' note=''",
+        "t=35.0 (frame 35): field='label' expected='vehicle' raw_caption='a photo of palm trees in the middle of a road' cleaned_caption='a photo of palm trees in the middle of a road' note=''",
+        "t=40.0 (frame 40): field='label' expected='vehicle' raw_caption='a photo of palm trees in the dark' cleaned_caption='a photo of palm trees in the dark' note=''"
+      ]
+    },
+    "difficulty": {
+      "occluded": {
+        "n_entries": 2,
+        "coverage": {
+          "matched": 2,
+          "total": 2,
+          "unmatched": []
+        },
+        "field_accuracy": {
+          "label": 0.0
+        },
+        "field_totals": {
+          "label": 2
+        },
+        "null_checked": 0,
+        "null_correct": 0,
+        "failures": [
+          "t=15.0 (frame 15): field='label' expected='vehicle' raw_caption='a photo of a tree that has fallen down' cleaned_caption='a photo of a tree that has fallen down' note='Car heavily obscured by trees'",
+          "t=16.0 (frame 16): field='label' expected='vehicle' raw_caption='a photo of a tree with a man standing on it' cleaned_caption='a photo of a tree with a man standing on it' note='Car still obscured by trees'"
+        ]
+      }
+    },
+    "blip_warm_latency_avg": 0.5811398761891594,
+    "blip_warm_latency_n": 42,
+    "clip_label_accuracy": 0.6666666666666666,
+    "clip_label_n": 9,
+    "clip_warm_latency_avg": 0.06979805000030735,
+    "clip_warm_latency_n": 42,
+    "clip_posthoc_any_tile_argmax": null,
+    "false_positive": {
+      "blip": {
+        "count": 2,
+        "total": 42
+      },
+      "clip": {
+        "count": 4,
+        "total": 42
+      }
+    },
+    "prompt_used": null,
+    "crop_used": [
+      0.35,
+      0.5,
+      0.65,
+      0.95
+    ],
+    "tiles_used": null
+  }
+}

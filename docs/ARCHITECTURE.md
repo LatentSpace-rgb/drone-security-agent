@@ -205,6 +205,107 @@ why it feeds `CM`/`EL`/`FI`/`AE`/`AGENT` identically to the default path.
   `docs/EXPERIMENTS.md` — like everything else here, populated only from
   an actual run, "pending" otherwise.
 
+  **Persistence**: every real-clip run (plain, `--ablation`, `--tiles`,
+  `--crop`, ...) is written as its own timestamped JSON file under
+  `docs/experiments/` — settings (downscale/prompt/crop/tiles/fps/
+  max_frames), the full score report, and the command used — *before*
+  `docs/EXPERIMENTS.md` is regenerated. The markdown is never built from
+  just the current run: it's rebuilt from the **latest persisted file
+  per configuration** (a config = downscale + prompt-label + geometry),
+  so running `--tiles 2x2` today can't erase last week's plain full-
+  frame result — both show up as separate rows. Model load time and the
+  first warm-up call are measured (printed to stdout as `_debug_only`
+  diagnostics) but deliberately **never persisted or shown** in
+  `docs/EXPERIMENTS.md` — both are dominated by first-download/disk-
+  cache effects and aren't comparable across runs; only the steady-state
+  "warm" per-frame average is ever reported. Every real-clip section in
+  `docs/EXPERIMENTS.md` carries an explicit "n is small — single clip,
+  exploratory" caveat, since that's the actual sample size regardless of
+  how many configurations have been run.
+
+  **`--tiles RxC`** (e.g. `2x2`, `3x2`) splits the (optionally cropped)
+  frame into a grid; `VLMAnalyzer` captions **each tile separately**
+  (each tile independently disk-cached — cache key includes the tile
+  grid and tile index), then joins the tile captions into one combined
+  description for the *same* existing rule extraction — tiling changes
+  nothing about how detections are produced downstream, only what text
+  they're produced from. `VLMAnalyzer.is_fully_cached(image)` tells the
+  harness whether a frame's full set of tiles are already cached (so its
+  latency is correctly excluded from the "warm" average), without the
+  harness needing to duplicate any cache-key logic itself. Per-frame
+  BLIP latency is `R*C` real calls when every tile is a cache miss, so it
+  scales with tile count — reported as-is, not normalized, since that
+  cost is real and part of what the comparison table is for. `--clip`
+  with `--tiles` classifies each tile and takes the **max score per
+  candidate across tiles** (not the whole-frame score), so one small
+  vehicle in an otherwise-empty frame isn't diluted into a low score —
+  implemented as a small, generic aggregation over all three candidates
+  (person/vehicle/empty), not special-cased to "vehicle" alone.
+
+  **False-positive metric** (every configuration, both BLIP+rules and
+  CLIP): `ground_truth_labels` is the set of labels that actually appear
+  anywhere in the clip's `vlm_labels.json` (e.g. just `{"vehicle"}`).
+  Every sampled frame — not just ones matched to a label timestamp — is
+  checked: if BLIP+rules detects a label outside that set (e.g.
+  "person" when the clip never contains one), or CLIP's prediction is
+  outside it, that frame counts as a false positive for that model.
+  Reported as "k of N frames" per configuration, independently for BLIP
+  and CLIP (`report["false_positive"]["blip"|"clip"]`), never folded
+  into the label-accuracy numbers above.
+
+  **CLIP tiles, two aggregations, reported separately**: the primary
+  row is still max-per-candidate (above). A **post-hoc, exploratory**
+  alternative — `_aggregate_any_tile_argmax()` — is also computed
+  whenever `--tiles` + `--clip` are both set, sharing the same per-tile
+  scores (no extra model calls): it takes each tile's own argmax, in
+  tile order, and returns the first one that names a real object, so a
+  confidently-"empty" tile can't swamp a weaker but genuine signal from
+  a different tile the way the primary aggregation can. This was
+  designed *after* looking at this clip's own results and is reported
+  under its own key (`report["clip_posthoc_any_tile_argmax"]`) with an
+  explicit "not a generalization claim" caveat — never averaged into, or
+  presented alongside as equivalent to, the primary number.
+
+  **Findings/Limitations** in `docs/EXPERIMENTS.md` are generated, not
+  hand-maintained prose: `_format_findings()` restates only numbers
+  already in the configuration table above it (one line per recorded
+  config); the Limitations list is a fixed set of caveats stated by the
+  user directly from reviewing this clip's actual results (still-frame
+  activity, BLIP's color omission, where failures cluster, sample size,
+  hand-picked crop) — not something this harness measures or infers on
+  its own.
+
+  **Merge, not overwrite, per configuration**: `load_merged_per_config()`
+  (what `docs/EXPERIMENTS.md` is actually built from) groups every
+  persisted file by configuration key and merges them field by field,
+  not just "take the newest file." BLIP's own analysis (standard/
+  difficulty/`false_positive.blip`/coverage/...) always comes from the
+  single latest run, since BLIP always runs and that data is never
+  operationally missing. But CLIP's numbers, BLIP's own warm latency,
+  and the post-hoc CLIP aggregation *can* be operationally absent on a
+  given run of an already-recorded configuration (a `--clip` run's data
+  followed by a later `--ablation` run of that same configuration, which
+  never invokes CLIP; or a fully-cached re-run with no fresh latency to
+  measure) -- for exactly those fields, the latest *non-null* value
+  across the whole group wins, carried forward rather than erased.
+  `_merge_sources`/`_merge_carried_forward` record which run each
+  surviving field actually came from, tracked by position in the
+  group (not by comparing timestamp strings, which can tie on a clock
+  with coarse resolution — confirmed on the dev machine itself). The
+  per-config detail section in `docs/EXPERIMENTS.md` surfaces this as a
+  plain "carried forward from an earlier run" note whenever it applies.
+  `persist_run()`'s filenames include a strictly-increasing per-process
+  counter (not just the wall-clock timestamp) for the same clock-tie
+  reason, so two fast back-to-back writes to the same configuration
+  (e.g. `--ablation`'s own combos) can never collide into one file.
+
+  **`--no-cache`**: bypasses the on-disk caption cache entirely by
+  pointing `VLMAnalyzer` at a fresh temporary directory for that one
+  invocation (cleaned up afterward) — the only way to genuinely
+  re-measure BLIP latency for a configuration that's already fully
+  cached, since a normal re-run would just report "n/a" (a correct
+  result, not a bug, but not a *measurement* either).
+
   See `docs/EXPERIMENTS.md` for the CLIP-vs-BLIP discussion and the three
   named risks (model download size, CPU latency, caption-to-vocab
   mismatch) and how each is measured.

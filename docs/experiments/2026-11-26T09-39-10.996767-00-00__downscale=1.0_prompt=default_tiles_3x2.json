@@ -1,0 +1,112 @@
+{
+  "timestamp": "2026-11-26T09:39:10.996767+00:00",
+  "command": "python scripts/compare_analyzers.py --video data/videos/clip1.mp4 --labels tests/data/vlm_labels.json --clip --fps 1.0 --max-frames 45 --downscale 1.0 --tiles 3x2",
+  "settings": {
+    "downscale": 1.0,
+    "prompt": null,
+    "crop": null,
+    "tiles": [
+      3,
+      2
+    ],
+    "fps": 1.0,
+    "max_frames": 45
+  },
+  "report": {
+    "n_frames": 42,
+    "n_labels": 11,
+    "standard": {
+      "n_entries": 9,
+      "coverage": {
+        "matched": 9,
+        "total": 9,
+        "unmatched": []
+      },
+      "field_accuracy": {
+        "label": 0.5555555555555556,
+        "color": 0.0,
+        "vehicle_type": 1.0,
+        "activity": 0.0
+      },
+      "field_totals": {
+        "label": 9,
+        "color": 5,
+        "vehicle_type": 5,
+        "activity": 4
+      },
+      "null_checked": 0,
+      "null_correct": 0,
+      "failures": [
+        "t=2.0 (frame 2): field='color' expected='white' raw_caption='a photo of a tree growing on a wall a photo of a forest with trees and water a photo of a house with a tree in the middle a photo of a house in the woods a photo of a car parked on the side of a road a photo of a tree in the middle of a street' cleaned_caption='a photo of a tree growing on a wall a photo of a forest with trees and water a photo of a house with a tree in the middle a photo of a house in the woods a photo of a car parked on the side of a road a photo of a tree in the middle of a street' note='Car waiting at the closed gate'",
+        "t=2.0 (frame 2): field='activity' expected='idling' raw_caption='a photo of a tree growing on a wall a photo of a forest with trees and water a photo of a house with a tree in the middle a photo of a house in the woods a photo of a car parked on the side of a road a photo of a tree in the middle of a street' cleaned_caption='a photo of a tree growing on a wall a photo of a forest with trees and water a photo of a house with a tree in the middle a photo of a house in the woods a photo of a car parked on the side of a road a photo of a tree in the middle of a street' note='Car waiting at the closed gate'",
+        "t=6.0 (frame 6): field='color' expected='white' raw_caption='a photo of a road with trees and bushes a photo of a forest with trees and water a photo of a person riding a skateboard down a ramp a photo of a tree with a building in the background a photo of a car in the snow a photo of a beach with a palm tree' cleaned_caption='a photo of a road with trees and bushes a photo of a forest with trees and water a photo of a person riding a skateboard down a ramp a photo of a tree with a building in the background a photo of a car in the snow a photo of a beach with a palm tree' note='Gate is opening, car still waiting'",
+        "t=6.0 (frame 6): field='activity' expected='idling' raw_caption='a photo of a road with trees and bushes a photo of a forest with trees and water a photo of a person riding a skateboard down a ramp a photo of a tree with a building in the background a photo of a car in the snow a photo of a beach with a palm tree' cleaned_caption='a photo of a road with trees and bushes a photo of a forest with trees and water a photo of a person riding a skateboard down a ramp a photo of a tree with a building in the background a photo of a car in the snow a photo of a beach with a palm tree' note='Gate is opening, car still waiting'",
+        "t=10.0 (frame 10): field='color' expected='white' raw_caption='a photo of a road with trees and bushes a photo of a forest with trees and water a photo of a person riding a bike down a hill a photo of a tree in the middle of a street a photo of a car in the snow a photo of a street with a car parked on it' cleaned_caption='a photo of a road with trees and bushes a photo of a forest with trees and water a photo of a person riding a bike down a hill a photo of a tree in the middle of a street a photo of a car in the snow a photo of a street with a car parked on it' note='Car passing through the open gate'",
+        "t=10.0 (frame 10): field='activity' expected='entering' raw_caption='a photo of a road with trees and bushes a photo of a forest with trees and water a photo of a person riding a bike down a hill a photo of a tree in the middle of a street a photo of a car in the snow a photo of a street with a car parked on it' cleaned_caption='a photo of a road with trees and bushes a photo of a forest with trees and water a photo of a person riding a bike down a hill a photo of a tree in the middle of a street a photo of a car in the snow a photo of a street with a car parked on it' note='Car passing through the open gate'",
+        "t=12.0 (frame 12): field='color' expected='white' raw_caption='a photo of a dirt road with trees a photo of a forest with trees and water a photo of a man riding a bike down a hill a photo of a man in a suit and tie a photo of a car parked in the snow a photo of a beach with a car parked on the beach' cleaned_caption='a photo of a dirt road with trees a photo of a forest with trees and water a photo of a man riding a bike down a hill a photo of a man in a suit and tie a photo of a car parked in the snow a photo of a beach with a car parked on the beach' note=''",
+        "t=12.0 (frame 12): field='activity' expected='entering' raw_caption='a photo of a dirt road with trees a photo of a forest with trees and water a photo of a man riding a bike down a hill a photo of a man in a suit and tie a photo of a car parked in the snow a photo of a beach with a car parked on the beach' cleaned_caption='a photo of a dirt road with trees a photo of a forest with trees and water a photo of a man riding a bike down a hill a photo of a man in a suit and tie a photo of a car parked in the snow a photo of a beach with a car parked on the beach' note=''",
+        "t=20.0 (frame 20): field='color' expected='white' raw_caption=\"a photo of a man in a suit and tie a photo of a man in a suit and tie a photo of a road with a sign that says, ' the road is closed ' a photo of a tractor in the middle of a field a photo of a road with trees and a car a photo of a tree with moss growing on it\" cleaned_caption=\"a photo of a man in a suit and tie a photo of a man in a suit and tie a photo of a road with a sign that says, ' the road is closed ' a photo of a tractor in the middle of a field a photo of a road with trees and a car a photo of a tree with moss growing on it\" note='Driving on path between palms'",
+        "t=25.0 (frame 25): field='label' expected='vehicle' raw_caption='a photo of a palm tree in the night a photo of a man with a skateboard a photo of a street with a stop sign a photo of a man in a suit and tie a photo of a painting with a black and white background a photo of a waterfall in the jungle' cleaned_caption='a photo of a palm tree in the night a photo of a man with a skateboard a photo of a street with a stop sign a photo of a man in a suit and tie a photo of a painting with a black and white background a photo of a waterfall in the jungle' note=''",
+        "t=30.0 (frame 30): field='label' expected='vehicle' raw_caption='a photo of palm trees in the desert a photo of a plant in a pot a photo of a black and green wallpaper with palm trees a photo of a man in a suit and tie a photo of a forest with trees and plants a photo of a green plant with leaves' cleaned_caption='a photo of palm trees in the desert a photo of a plant in a pot a photo of a black and green wallpaper with palm trees a photo of a man in a suit and tie a photo of a forest with trees and plants a photo of a green plant with leaves' note=''",
+        "t=35.0 (frame 35): field='label' expected='vehicle' raw_caption='a photo of palm trees in the dark a photo of a palm tree in the dark a photo of palm trees in the desert a photo of a woman in a white dress a photo of a palm tree in the middle of a dark room a photo of a palm tree in the middle of a dark green background' cleaned_caption='a photo of palm trees in the dark a photo of a palm tree in the dark a photo of palm trees in the desert a photo of a woman in a white dress a photo of a palm tree in the middle of a dark room a photo of a palm tree in the middle of a dark green background' note=''",
+        "t=40.0 (frame 40): field='label' expected='vehicle' raw_caption='a photo of a man in a suit and tie a photo of a palm tree in the dark a photo of palm trees in the dark a photo of a pine tree with a green background a photo of a palm tree with the shadow of a palm tree a photo of a green plant with a black background' cleaned_caption='a photo of a man in a suit and tie a photo of a palm tree in the dark a photo of palm trees in the dark a photo of a pine tree with a green background a photo of a palm tree with the shadow of a palm tree a photo of a green plant with a black background' note=''"
+      ]
+    },
+    "difficulty": {
+      "occluded": {
+        "n_entries": 2,
+        "coverage": {
+          "matched": 2,
+          "total": 2,
+          "unmatched": []
+        },
+        "field_accuracy": {
+          "label": 1.0,
+          "color": 0.0,
+          "vehicle_type": 1.0
+        },
+        "field_totals": {
+          "label": 2,
+          "color": 2,
+          "vehicle_type": 2
+        },
+        "null_checked": 0,
+        "null_correct": 0,
+        "failures": [
+          "t=15.0 (frame 15): field='color' expected='white' raw_caption='a photo of a road with trees and a car a photo of a green and black background a photo of a road with trees and bushes a photo of a forest with a road in the middle a photo of a skateboarder doing a trick a photo of a tree that has fallen down' cleaned_caption='a photo of a road with trees and a car a photo of a green and black background a photo of a road with trees and bushes a photo of a forest with a road in the middle a photo of a skateboarder doing a trick a photo of a tree that has fallen down' note='Car heavily obscured by trees'",
+          "t=16.0 (frame 16): field='color' expected='white' raw_caption='a photo of a road with trees and rocks a photo of a green and black background a photo of a street with a car driving down it a photo of a man in a suit and tie a photo of a tree in the middle of a street a photo of a tree in the water' cleaned_caption='a photo of a road with trees and rocks a photo of a green and black background a photo of a street with a car driving down it a photo of a man in a suit and tie a photo of a tree in the middle of a street a photo of a tree in the water' note='Car still obscured by trees'"
+        ]
+      }
+    },
+    "blip_warm_latency_avg": null,
+    "blip_warm_latency_n": 0,
+    "clip_label_accuracy": 0.1111111111111111,
+    "clip_label_n": 9,
+    "clip_warm_latency_avg": 0.38476653571394437,
+    "clip_warm_latency_n": 42,
+    "clip_posthoc_any_tile_argmax": {
+      "label_accuracy": 0.6666666666666666,
+      "label_n": 9,
+      "false_positive": {
+        "count": 15,
+        "total": 42
+      }
+    },
+    "false_positive": {
+      "blip": {
+        "count": 35,
+        "total": 42
+      },
+      "clip": {
+        "count": 17,
+        "total": 42
+      }
+    },
+    "prompt_used": null,
+    "crop_used": null,
+    "tiles_used": [
+      3,
+      2
+    ]
+  }
+}

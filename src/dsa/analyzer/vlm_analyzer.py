@@ -92,13 +92,22 @@ def clean_caption(raw: str) -> str:
     return cleaned or raw.strip()
 
 
-def _cache_key(image: Any, model_name: str, max_new_tokens: int, prompt: str, crop: tuple[float, float, float, float] | None = None) -> str:
-    """sha256(image bytes + model_name + max_new_tokens + prompt + crop) --
-    changing any of the model/generation/preprocessing settings
-    invalidates the cache, not just a different image. `image` here is
-    always the *uncropped* image -- the crop rectangle is hashed as its
-    own value so the same source image at two different crops gets two
-    distinct cache entries without needing to crop twice to compute the key.
+def _cache_key(
+    image: Any,
+    model_name: str,
+    max_new_tokens: int,
+    prompt: str,
+    crop: tuple[float, float, float, float] | None = None,
+    tiles: tuple[int, int] | None = None,
+    tile_index: int | None = None,
+) -> str:
+    """sha256(image bytes + model_name + max_new_tokens + prompt + crop +
+    tiles + tile_index) -- changing any model/generation/preprocessing
+    setting invalidates the cache, not just a different image. `image` is
+    always the full, untransformed frame -- crop/tiles/tile_index are
+    hashed as their own values (not the sliced bytes), so the key can be
+    computed without actually slicing the image, and each tile of a
+    tiled image gets its own, independently cacheable entry.
     """
     hasher = hashlib.sha256()
     hasher.update(image.tobytes())
@@ -106,6 +115,8 @@ def _cache_key(image: Any, model_name: str, max_new_tokens: int, prompt: str, cr
     hasher.update(str(max_new_tokens).encode("utf-8"))
     hasher.update((prompt or "").encode("utf-8"))
     hasher.update(repr(crop).encode("utf-8"))
+    hasher.update(repr(tiles).encode("utf-8"))
+    hasher.update(repr(tile_index).encode("utf-8"))
     return hasher.hexdigest()
 
 
@@ -130,6 +141,34 @@ def _apply_crop(image: Any, crop: tuple[float, float, float, float] | None) -> A
     return image[py0:py1, px0:px1]
 
 
+def _validate_tiles(tiles: tuple[int, int] | None) -> None:
+    if tiles is None:
+        return
+    rows, cols = tiles
+    if rows < 1 or cols < 1:
+        raise VLMAnalyzerError(f"tiles must be (rows, cols) with both >= 1, got {tiles}")
+
+
+def _split_tiles(image: Any, tiles: tuple[int, int]) -> list[Any]:
+    """Splits `image` into `rows x cols` tiles (row-major order: row 0's
+    tiles left to right, then row 1's, ...), plain array slicing. The
+    last row/column absorbs any remainder pixels that don't divide evenly.
+    """
+    rows, cols = tiles
+    height, width = image.shape[:2]
+    row_h = height // rows
+    col_w = width // cols
+    pieces = []
+    for r in range(rows):
+        y0 = r * row_h
+        y1 = height if r == rows - 1 else y0 + row_h
+        for c in range(cols):
+            x0 = c * col_w
+            x1 = width if c == cols - 1 else x0 + col_w
+            pieces.append(image[y0:y1, x0:x1])
+    return pieces
+
+
 class VLMAnalyzer(Analyzer):
     """Captions a video frame's image (BLIP, disk-cached) and delegates
     the caption to a real `RuleBasedAnalyzer` for structured extraction.
@@ -150,6 +189,7 @@ class VLMAnalyzer(Analyzer):
         device: str | None = None,
         prompt: str | None = None,
         crop: tuple[float, float, float, float] | None = None,
+        tiles: tuple[int, int] | None = None,
         max_new_tokens: int | None = None,
         rule_analyzer: RuleBasedAnalyzer | None = None,
         config_path: Path | None = None,
@@ -160,15 +200,22 @@ class VLMAnalyzer(Analyzer):
         not the same "falsy" case, so `--no-prompt` can be distinguished
         from "didn't say." `crop`: `(x0, y0, x1, y1)` as fractions of
         width/height, applied before captioning; `None` means no crop.
-        Both `prompt` and `crop` are part of the disk-cache key.
+        `tiles`: `(rows, cols)` -- splits the (cropped) image into a grid,
+        captions each tile separately (each independently disk-cached),
+        and joins the tile captions into one combined description for the
+        existing rule extraction. `None` means no tiling (one caption for
+        the whole frame, as before). `prompt`/`crop`/`tiles` are all part
+        of the disk-cache key.
         """
         _validate_crop(crop)
+        _validate_tiles(tiles)
         cfg = load_vlm_config(config_path)
         self._frame_source = frame_source
         self._model_name = model_name or cfg.model_name
         self._device = device or cfg.device
         self._prompt = prompt if prompt is not None else cfg.prompt
         self._crop = crop
+        self._tiles = tiles
         self._max_new_tokens = max_new_tokens or cfg.max_new_tokens
         self._rule_analyzer = rule_analyzer or RuleBasedAnalyzer()
         self._cache_path = Path(cache_dir or cfg.cache_dir) / "captions_cache.json"
@@ -217,24 +264,66 @@ class VLMAnalyzer(Analyzer):
         out = self._model.generate(**inputs, max_new_tokens=self._max_new_tokens)
         return self._processor.decode(out[0], skip_special_tokens=True)
 
+    def _tile_pieces(self, image: Any) -> list[Any]:
+        return _split_tiles(_apply_crop(image, self._crop), self._tiles)  # type: ignore[arg-type]
+
+    def is_fully_cached(self, image: Any) -> bool:
+        """True if `caption_raw_and_cleaned(image)` would be a full cache
+        hit under the current prompt/crop/tiles settings -- no real model
+        call needed at all. Used by the experiment harness to exclude a
+        frame's latency from "warm" averages only when it's genuinely a
+        fresh call, without duplicating this module's cache-key logic.
+        """
+        if self._tiles is None:
+            key = _cache_key(image, self._model_name, self._max_new_tokens, self._prompt, self._crop, None, None)
+            return key in self._cache
+        pieces = self._tile_pieces(image)
+        return all(
+            _cache_key(image, self._model_name, self._max_new_tokens, self._prompt, self._crop, self._tiles, idx)
+            in self._cache
+            for idx in range(len(pieces))
+        )
+
     def caption_raw_and_cleaned(self, image: Any) -> tuple[str, str]:
         """(raw, cleaned) captions for `image` -- a disk-cache hit skips
         the model entirely. `cleaned` is what `.caption()`/`.analyze()`
         actually use; `raw` exists for diagnosing caption/vocab mismatches
         (see scripts/compare_analyzers.py's failure examples). The cache
-        key is computed from the *uncropped* image plus the crop
-        rectangle itself (see `_cache_key`); cropping is applied only
-        once the key misses, right before actually calling the model.
+        key is computed from the full, untransformed image plus the crop/
+        tiles settings themselves (see `_cache_key`); cropping/tiling is
+        applied only once a key misses, right before actually calling the
+        model. With `tiles` set, each tile is captioned (and cached)
+        separately and the tiles' captions are joined with a space into
+        one combined raw/cleaned description for the existing rule
+        extraction -- "join tile captions into one description," not a
+        structural change to how detections are produced downstream.
         """
-        key = _cache_key(image, self._model_name, self._max_new_tokens, self._prompt, self._crop)
-        cached = self._cache.get(key)
-        if cached is not None:
-            return cached["raw"], cached["cleaned"]
-        raw = self._generate_raw_caption(_apply_crop(image, self._crop))
-        cleaned = clean_caption(raw)
-        self._cache[key] = {"raw": raw, "cleaned": cleaned}
-        self._save_cache()
-        return raw, cleaned
+        if self._tiles is None:
+            key = _cache_key(image, self._model_name, self._max_new_tokens, self._prompt, self._crop, None, None)
+            cached = self._cache.get(key)
+            if cached is not None:
+                return cached["raw"], cached["cleaned"]
+            raw = self._generate_raw_caption(_apply_crop(image, self._crop))
+            cleaned = clean_caption(raw)
+            self._cache[key] = {"raw": raw, "cleaned": cleaned}
+            self._save_cache()
+            return raw, cleaned
+
+        raws: list[str] = []
+        cleaneds: list[str] = []
+        for idx, piece in enumerate(self._tile_pieces(image)):
+            key = _cache_key(image, self._model_name, self._max_new_tokens, self._prompt, self._crop, self._tiles, idx)
+            cached = self._cache.get(key)
+            if cached is not None:
+                raw, cleaned = cached["raw"], cached["cleaned"]
+            else:
+                raw = self._generate_raw_caption(piece)
+                cleaned = clean_caption(raw)
+                self._cache[key] = {"raw": raw, "cleaned": cleaned}
+                self._save_cache()
+            raws.append(raw)
+            cleaneds.append(cleaned)
+        return " ".join(raws), " ".join(cleaneds)
 
     def caption(self, image: Any) -> str:
         """The cleaned caption for `image` (see `caption_raw_and_cleaned`)."""
