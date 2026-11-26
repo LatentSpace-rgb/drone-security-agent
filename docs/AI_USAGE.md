@@ -2403,3 +2403,119 @@ Assignment requirements/metrics satisfied (per `docs/Assignment.md`):
   Model Performance" (25%) — both sections of the report cite real
   measured numbers only, with every BLIP/CLIP figure's sample-size
   caveat repeated at each occurrence, not stated once and forgotten.
+
+## Part 12 — Demo and submission readiness (2026-11-26)
+
+Tooling + documentation only: no `src/`/`tests/` changes beyond a small,
+new `tests/test_preflight.py` (pure-logic tests for the new script
+itself) — `scripts/preflight.py` found no real break, so the plan's
+"minimal fix" allowance was never used.
+
+What was generated:
+- **`docs/DEMO_SCRIPT.md`**: a 9-segment, ~6.5-minute shot-by-shot script
+  (command, what the screen shows, first-person voiceover *notes* — not
+  polished marketing copy, per your explicit instruction — and an
+  approximate duration per segment), plus a recording checklist and a
+  slow-command fallback plan. Per your review: pytest's pass count and
+  the coverage percentage are **never hardcoded** in this document — the
+  script says to read them live off the terminal or cite
+  `docs/BENCHMARKS.md`/`docs/TESTING.md` by name instead (checked
+  directly: no `372`/`380`/`94%` anywhere in the file).
+- **`scripts/preflight.py`**: 8 checks (your 7 plus an explicit `git grep
+  -l "sk-ant-"` check for a committed Anthropic key, per your review),
+  each printing `PASS`/`FAIL` plus a one-line reason; a failing check's
+  message says what to *do* about it (e.g. "run `git push`"), not just
+  that it failed. The `dsa <subcommand> --help` check parses the real
+  subcommand list out of `README.md`'s own text rather than a hardcoded
+  duplicate, so it can't silently drift from what the README actually
+  documents.
+- **`docs/SUBMISSION_CHECKLIST.md`**: every `docs/Assignment.md`
+  deliverable mapped to its real location, a "manual steps only you can
+  do" list (contributor, recording, PDF, README read-through, the
+  optional real-API-key test with exact commands and what to look for —
+  including how to exercise the grounding check specifically), and a
+  dedicated note that `docs/Assignment.md` itself names no separate
+  submission form/link/deadline beyond the GitHub-contributor step —
+  checked directly (`grep -i "submit|deadline|form|link|email"` against
+  the real file) rather than assumed.
+
+Design decisions / real findings from actually running this:
+- **Segment 7 (real-video BLIP/CLIP) is a live primary demo, not
+  optional B-roll, per your review** — but a live, *uncached* `--video`
+  run would be slow and risky to record. I actually ran the exact
+  two-step sequence the script prescribes, for real, just now:
+  `data/videos/.caption_cache/` was empty going in; the off-camera
+  pre-warm run (`python scripts/compare_analyzers.py --video
+  data/videos/clip1.mp4 --labels tests/data/vlm_labels.json --fps 1.0
+  --max-frames 45 --downscale 1.0`) took **~26s wall-clock** (model load
+  dominated, ~20s of it); re-running the *identical* command again (the
+  on-camera step) took **~11s**, with the BLIP side fully cache-hit.
+  Both real numbers are in the demo script instead of estimated ones.
+  The real captions in the now-populated cache were spot-checked for
+  sanity (e.g. "a photo of a house in the middle of a forest" — matches
+  what Part 9/10 already recorded for this exact clip/config) before
+  trusting the timing.
+- **The 2-turn `dsa chat --offline` follow-up example was run for real**,
+  not assumed to work from the single-turn example already in
+  `README.md`: "Tell me about the Ford F150" then "When did it leave?"
+  correctly resolved "it" back to the Ford F150 and answered "Blue Ford
+  F150 left Garage at 12:02:00 (frame 32)." — pasted verbatim into the
+  demo script.
+- **`scripts/preflight.py`'s real output surfaced an honest nuance**,
+  not the exact outcome you predicted: you expected both "clean working
+  tree" and "branch is pushed" to FAIL until you commit. Only "clean
+  working tree" actually failed — "branch is pushed" compares local
+  `HEAD` against its upstream, and since this part's new files are only
+  *uncommitted*, not yet in a local commit that's ahead of `origin/main`,
+  `HEAD` still equals upstream and that check genuinely passes right
+  now. Both checks will reflect reality correctly once you commit and
+  push — stated here plainly rather than silently matching your stated
+  expectation.
+
+Real `scripts/preflight.py` output (run just now, working tree
+intentionally not yet committed, per your instruction to run it now):
+```
+=== scripts/preflight.py ===
+
+[PASS] Required files exist                             all 7 docs present; 5 .mmd + 5 .svg in docs/diagrams/
+[PASS] pytest -m "not slow" passes                      380 passed, 1 skipped, 1 deselected, 1 xfailed in 15.02s
+[PASS] No tracked .db/.mp4/secret-looking files         123 tracked files checked, none matched
+[PASS] No committed Anthropic API key (sk-ant-)         git grep found no matches
+[PASS] .gitignore covers data/videos and out/           both rules present
+[PASS] Every `dsa <subcommand> --help` in README works  7 subcommand(s) checked: alerts, ask, chat, query, run, summarize, summary
+[FAIL] Working tree is clean                            7 uncommitted change(s) -- run `git status` to review, then `git add` + `git commit` before submitting
+[PASS] Branch is pushed                                 'main' matches its upstream (064b8541)
+
+Overall: FAIL -- see the FAIL line(s) above for what to do.
+```
+(380 passed here vs. 372 in `docs/TESTING.md` — the 8 new
+`tests/test_preflight.py` tests account for the difference; re-run
+`pytest --cov=dsa --cov-report=term-missing -m "not slow"` yourself if
+you want an updated coverage figure reflecting them before finalizing
+`docs/TESTING.md`, since I was not asked to regenerate that document
+this part and didn't.)
+
+Review / customize:
+- `docs/TESTING.md`'s "372 passed" / 94% coverage figures now reflect
+  Part 11's test count, not Part 12's (380, including the 8 new
+  preflight tests) — I did not regenerate `docs/TESTING.md` in this
+  part since it wasn't in scope; say so if you want it refreshed.
+- The GitHub access level suggested for the `assignments@flytbase.com`
+  contributor step ("Write") is my own reasonable-default judgment call
+  — `docs/Assignment.md` doesn't specify a level; change it if you want
+  something narrower (e.g. "Read").
+- `scripts/preflight.py`'s secret-filename check is name-pattern-based
+  (`.env`, `secret`, `credential`, `api_key` in a tracked file's name) —
+  it does not scan file *contents* for secrets generically, only the
+  literal `sk-ant-` Anthropic prefix via `git grep`. A different
+  provider's key in a oddly-named file wouldn't be caught by either
+  check.
+
+Assignment requirements/metrics satisfied (per `docs/Assignment.md`):
+- Directly satisfies the Submission Deliverables' video (script ready,
+  recording itself is manual) and repo-readiness expectations.
+- Contributes to "Documentation & Code Quality" (20%) — a real,
+  runnable readiness checker and a fully-mapped submission checklist.
+- Supports every Core Requirement indirectly (the demo script walks
+  through all five, plus the bonus, in order) without re-deriving or
+  restating any numbers already established in Parts 9–11.
