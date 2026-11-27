@@ -11,6 +11,15 @@ LangChain + Claude) answers follow-up questions and summarizes a run.
 Built incrementally, one part at a time — see `docs/AI_USAGE.md` for the
 full history and `docs/REPORT.md` for the write-up.
 
+## Demo video
+
+[Watch the demo](https://drive.google.com/file/d/1Tyz6cej-A_xrtgQaQ3lSytmcKJOSbY6W/view?usp=drive_link)
+
+Part 1 (architecture, experiments and tests) runs 0:00 to 7:56. Part 2
+(live demo) starts at 7:56. Total length 33:12.
+
+PDF report: [`docs/REPORT.pdf`](docs/REPORT.pdf).
+
 ## Mapped to the assignment
 
 | Requirement | Where it's implemented | Try it |
